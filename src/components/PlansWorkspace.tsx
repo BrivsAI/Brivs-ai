@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   Check,
   Copy,
+  DollarSign,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -269,6 +270,21 @@ export function PlansWorkspace() {
   });
 
   const pendingRequestsCount = adminPaymentRequests.filter((r) => r.status === 'pending').length;
+  const activePaidMembers = adminUsers.filter(
+    (member) => member.plan !== 'Free' && member.subscriptionStatus === 'active'
+  );
+  const nominalMonthlyPlanValue = activePaidMembers.reduce(
+    (sum, member) => sum + (PLAN_CATALOG.find((item) => item.tier === member.plan)?.priceUsd ?? 0),
+    0
+  );
+  const pendingPaymentValue = adminPaymentRequests
+    .filter((request) => request.status === 'pending')
+    .reduce((sum, request) => sum + request.amountUsd, 0);
+  const approvedPaymentRequestsValue = adminPaymentRequests
+    .filter((request) => request.status === 'approved')
+    .reduce((sum, request) => sum + request.amountUsd, 0);
+  const totalTrackedMessages = adminUsers.reduce((sum, member) => sum + member.messagesUsed, 0);
+  const totalTrackedAnalyses = adminUsers.reduce((sum, member) => sum + member.analysesUsed, 0);
   const visibleAdminRequests =
     queueFilter === 'pending'
       ? adminPaymentRequests.filter((r) => r.status === 'pending')
@@ -775,6 +791,56 @@ export function PlansWorkspace() {
               {adminError}
             </p>
           )}
+
+
+          {/* Owner financial and usage snapshot */}
+          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <DollarSign className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                Business & Usage Snapshot
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Calculated from the 100 most recently created member profiles and 50 latest payment requests currently loaded.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Active paid members</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-100">{activePaidMembers.length}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Nominal monthly plan value</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-100">${nominalMonthlyPlanValue.toFixed(2)}</p>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">List-price estimate, not verified revenue; complimentary plans may be included.</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Pending payment requests</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-100">${pendingPaymentValue.toFixed(2)}</p>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{pendingRequestsCount} awaiting manual confirmation</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Approved payment requests</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-100">${approvedPaymentRequestsValue.toFixed(2)}</p>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Latest 50 requests only; not a full accounting ledger.</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Tracked AI messages</p>
+                <p className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{totalTrackedMessages.toLocaleString()}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Tracked analyses</p>
+                <p className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{totalTrackedAnalyses.toLocaleString()}</p>
+              </div>
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 p-3">
+                <p className="text-xs text-amber-800 dark:text-amber-300">AI provider spend</p>
+                <p className="mt-1 text-lg font-semibold text-amber-900 dark:text-amber-200">Not tracked yet</p>
+                <p className="mt-1 text-[11px] text-amber-800/80 dark:text-amber-300/80">Token-level provider usage and billing data are not currently stored, so no dollar cost is guessed.</p>
+              </div>
+            </div>
+          </div>
 
           {/* Account directory and direct membership controls */}
           <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
