@@ -9,7 +9,9 @@ import {
   Mail,
   QrCode,
   RefreshCw,
+  Search,
   ShieldCheck,
+  Users,
   Zap,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -22,6 +24,7 @@ import {
   PLAN_CATALOG,
   VENMO_HANDLE,
   type PaidPlanTier,
+  type PlanTier,
 } from '../utils/brivsHelpers';
 
 const SAVED_VENMO_KEY = 'brivs_saved_venmo_handle_v1';
@@ -43,7 +46,9 @@ export function PlansWorkspace() {
     redeemAccessCode,
     adminPaymentRequests,
     adminAccessCodes,
+    adminUsers,
     loadAdminConsoleData,
+    adminSetUserPlan,
     adminApprovePayment,
     adminDeclinePayment,
     adminGenerateAccessCodes,
@@ -87,6 +92,9 @@ export function PlansWorkspace() {
   const [freshCodes, setFreshCodes] = useState<string[]>([]);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [alertStatus, setAlertStatus] = useState<{ webhook: boolean; email: boolean } | null>(null);
+  const [userSearch, setUserSearch] = useState('');
+  const [userPlanSelections, setUserPlanSelections] = useState<Record<string, PlanTier>>({});
+  const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isAdmin) {
@@ -233,6 +241,32 @@ export function PlansWorkspace() {
       setIsGeneratingCodes(false);
     }
   };
+
+  const handleAdminUserPlanUpdate = async (targetUserId: string, targetEmail: string, currentPlan: PlanTier) => {
+    const selectedPlan = userPlanSelections[targetUserId] ?? currentPlan;
+    if (selectedPlan === currentPlan) return;
+    if (!window.confirm(`Change ${targetEmail || 'this member'} from ${currentPlan} to ${selectedPlan}?`)) return;
+    setUpdatingUserId(targetUserId);
+    setAdminError(null);
+    try {
+      await adminSetUserPlan(targetUserId, selectedPlan);
+      setUserPlanSelections((prev) => {
+        const next = { ...prev };
+        delete next[targetUserId];
+        return next;
+      });
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Could not update this account.');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const filteredAdminUsers = adminUsers.filter((member) => {
+    const needle = userSearch.trim().toLowerCase();
+    return !needle || member.email.toLowerCase().includes(needle) ||
+      member.displayName.toLowerCase().includes(needle) || member.id.toLowerCase().includes(needle);
+  });
 
   const pendingRequestsCount = adminPaymentRequests.filter((r) => r.status === 'pending').length;
   const visibleAdminRequests =
@@ -741,6 +775,99 @@ export function PlansWorkspace() {
               {adminError}
             </p>
           )}
+
+          {/* Account directory and direct membership controls */}
+          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <Users className="w-4 h-4 text-blue-600" aria-hidden="true" />
+                  Member Accounts ({adminUsers.length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Search the 100 most recently created accounts and manage membership access. Your own admin account is protected.
+                </p>
+              </div>
+              <label className="relative block w-full sm:w-72">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search name, email, or user ID"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+
+            {filteredAdminUsers.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                {adminUsers.length === 0 ? 'No registered member profiles found yet.' : 'No accounts match that search.'}
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="text-left font-medium px-3 py-2.5">Member</th>
+                      <th className="text-left font-medium px-3 py-2.5">Current Plan</th>
+                      <th className="text-left font-medium px-3 py-2.5">Usage</th>
+                      <th className="text-left font-medium px-3 py-2.5">Joined</th>
+                      <th className="text-right font-medium px-3 py-2.5">Access</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredAdminUsers.map((member) => (
+                      <tr key={member.id}>
+                        <td className="px-3 py-3">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">{member.displayName}</div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">{member.email}</div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">{member.plan}</span>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 capitalize">{member.subscriptionStatus}</div>
+                        </td>
+                        <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {member.messagesUsed} messages · {member.analysesUsed} analyses
+                        </td>
+                        <td className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">{member.createdAtLabel}</td>
+                        <td className="px-3 py-3">
+                          {user?.uid === member.id ? (
+                            <span className="text-xs text-slate-400">Owner</span>
+                          ) : (
+                            <div className="flex items-center justify-end gap-2">
+                              <select
+                                aria-label={`Membership plan for ${member.email}`}
+                                value={userPlanSelections[member.id] ?? member.plan}
+                                onChange={(e) => setUserPlanSelections((prev) => ({
+                                  ...prev,
+                                  [member.id]: e.target.value as PlanTier,
+                                }))}
+                                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                              >
+                                <option value="Free">Free</option>
+                                <option value="Starter">Starter</option>
+                                <option value="Pro">Pro</option>
+                                <option value="Ultimate">Ultimate</option>
+                              </select>
+                              <button
+                                type="button"
+                                disabled={updatingUserId === member.id || (userPlanSelections[member.id] ?? member.plan) === member.plan}
+                                onClick={() => void handleAdminUserPlanUpdate(member.id, member.email, member.plan)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap"
+                              >
+                                {updatingUserId === member.id ? 'Saving…' : 'Update'}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
 
           {/* Venmo Payment Verification Queue */}
           <div className="space-y-3">
