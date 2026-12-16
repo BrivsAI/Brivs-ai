@@ -1,8 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Copy, Loader2, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ArrowUp, Check, Copy, Download, Image as ImageIcon, Loader2, Paperclip, Plus, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
 import { MarkdownContent } from './MarkdownContent';
+
+interface AttachedChatImage {
+  name: string;
+  mimeType: string;
+  base64: string;
+  previewUrl: string;
+}
+
+interface InlineGeneratedChatImage {
+  prompt: string;
+  kind: 'svg' | 'raster';
+  src: string;
+  svg?: string;
+  width: number;
+  height: number;
+}
+
+function isExplicitImageGenerationPrompt(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return /^(?:(?:can\s+(?:you|u)|please|could\s+you)\s+)?(?:generate|create|make|draw|design|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|iamge|picture|pic|photo|logo|illustration|icon|graphic|artwork|banner|poster)\s+(?:of|for|with|showing|featuring)\s+\S+/i.test(
+    lower
+  );
+}
 
 const STARTER_PROMPTS = [
   'I want to start a clothing brand. Walk me through naming, first pieces, and launch steps.',
@@ -23,6 +46,7 @@ export function ChatWorkspace() {
     setPendingChatPrompt,
     incrementUsage,
     launchMakeWithIdea,
+    launchImageWithPrompt,
     personalProfile,
     setPersonalizeOpen,
   } = useWorkspace();
@@ -30,6 +54,9 @@ export function ChatWorkspace() {
   const activeConv = conversations.find((c) => c.id === activeConversationId) ?? null;
 
   const [input, setInput] = useState('');
+  const [imageMode, setImageMode] = useState(false);
+  const [attachedImage, setAttachedImage] = useState<AttachedChatImage | null>(null);
+  const [inlineImages, setInlineImages] = useState<Record<string, InlineGeneratedChatImage>>({});
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingUserMsg, setStreamingUserMsg] = useState<string | null>(null);
   const [streamingReply, setStreamingReply] = useState('');
@@ -38,6 +65,58 @@ export function ChatWorkspace() {
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sentPendingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const downloadInlinePng = async (item: InlineGeneratedChatImage) => {
+    if (item.kind === 'raster') {
+      const a = document.createElement('a');
+      a.href = item.src;
+      a.download = `brivs-chat-image-${Date.now()}.png`;
+      a.click();
+      return;
+    }
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Failed to render PNG'));
+      img.src = item.src;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = item.width * 2;
+    canvas.height = item.height * 2;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `brivs-chat-graphic-${Date.now()}.png`;
+    a.click();
+  };
+
+  const readImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please attach a valid image file (PNG, JPG, WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setErrorMsg('Image must be smaller than 4 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      if (commaIdx === -1) return;
+      setAttachedImage({
+        name: file.name || 'pasted-image.png',
+        mimeType: file.type,
+        base64: result.slice(commaIdx + 1),
+        previewUrl: result,
+      });
+      setErrorMsg(null);
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleCopyTurn = async (turnId: string, content: string) => {
     try {
@@ -52,13 +131,80 @@ export function ChatWorkspace() {
   const sendMessage = useCallback(
     async (textToSend: string) => {
       const trimmed = textToSend.trim();
-      if (!trimmed || isStreaming) return;
+      const imagePayload = attachedImage;
+      if ((!trimmed && !imagePayload) || isStreaming) return;
+
+      const userPrompt = trimmed || 'Analyze this attached image clearly and helpfully.';
+      const storedUserText = imagePayload
+        ? `[Image: ${imagePayload.name}]\n${userPrompt}`
+        : userPrompt;
 
       setErrorMsg(null);
       setInput('');
+      setAttachedImage(null);
       setIsStreaming(true);
-      setStreamingUserMsg(trimmed);
+      setStreamingUserMsg(storedUserText);
       setStreamingReply('');
+
+      const shouldGenerateInlineImage =
+        !imagePayload && (imageMode || isExplicitImageGenerationPrompt(userPrompt));
+
+      if (shouldGenerateInlineImage) {
+        try {
+          setStreamingReply('Creating your image right now...');
+          const res = await authFetch('/api/ai/generate-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: userPrompt,
+              mode: 'photo',
+              fallbackToGraphic: true,
+              style: 'Studio Graphic & Illustration',
+              aspectRatio: '1:1',
+              personalization: personalProfile,
+            }),
+          });
+          const data = (await res.json()) as {
+            kind?: 'svg' | 'raster';
+            svg?: string;
+            dataUrl?: string;
+            width?: number;
+            height?: number;
+            error?: string;
+          };
+          if (!res.ok) {
+            throw new Error(data.error || 'Could not generate image.');
+          }
+          const kind = data.kind === 'raster' ? 'raster' : 'svg';
+          const src =
+            kind === 'raster' && data.dataUrl
+              ? data.dataUrl
+              : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data.svg || '')}`;
+          const summaryText = `Generated ${kind === 'raster' ? 'raster image' : 'vector graphic'} for: "${userPrompt}". You can download it as a PNG below or open it in Image Studio to customize the aspect ratio and style.`;
+
+          const convId = await saveConversationTurn(activeConversationId, storedUserText, summaryText, 'chat');
+          setInlineImages((prev) => ({
+            ...prev,
+            [`${convId}:${summaryText}`]: {
+              prompt: userPrompt,
+              kind,
+              src,
+              svg: data.svg,
+              width: data.width || 1024,
+              height: data.height || 1024,
+            },
+          }));
+          setImageMode(false);
+          await incrementUsage('analysis');
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Unable to generate image right now.');
+        } finally {
+          setIsStreaming(false);
+          setStreamingUserMsg(null);
+          setStreamingReply('');
+        }
+        return;
+      }
 
       const history = (activeConv?.messages ?? []).map((m) => ({
         role: m.role,
@@ -71,8 +217,11 @@ export function ChatWorkspace() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: history,
-            message: trimmed,
+            message: userPrompt,
             personalization: personalProfile,
+            ...(imagePayload
+              ? { imageBase64: imagePayload.base64, imageMimeType: imagePayload.mimeType }
+              : {}),
           }),
         });
 
@@ -114,7 +263,7 @@ export function ChatWorkspace() {
         }
 
         const finalReply = fullText.trim() || 'I finished processing your request, though no text was returned.';
-        await saveConversationTurn(activeConversationId, trimmed, finalReply, 'chat');
+        await saveConversationTurn(activeConversationId, storedUserText, finalReply, 'chat');
         await incrementUsage('message');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Something went wrong while chatting.');
@@ -124,7 +273,7 @@ export function ChatWorkspace() {
         setStreamingReply('');
       }
     },
-    [activeConv, activeConversationId, incrementUsage, isStreaming, personalProfile, saveConversationTurn]
+    [activeConv, activeConversationId, attachedImage, imageMode, incrementUsage, isStreaming, personalProfile, saveConversationTurn]
   );
 
   useEffect(() => {
@@ -287,9 +436,50 @@ export function ChatWorkspace() {
                               >
                                 Turn into Project
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => launchImageWithPrompt(turn.content.slice(0, 400))}
+                                className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Create Image</span>
+                              </button>
                             </div>
                           </div>
                           <MarkdownContent content={turn.content} />
+                          {activeConv && inlineImages[`${activeConv.id}:${turn.content}`] && (
+                            <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
+                              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 flex items-center justify-center">
+                                <img
+                                  src={inlineImages[`${activeConv.id}:${turn.content}`].src}
+                                  alt={inlineImages[`${activeConv.id}:${turn.content}`].prompt}
+                                  className="max-h-72 w-auto object-contain rounded"
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void downloadInlinePng(inlineImages[`${activeConv.id}:${turn.content}`])
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap"
+                                >
+                                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Download PNG</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    launchImageWithPrompt(inlineImages[`${activeConv.id}:${turn.content}`].prompt)
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                                >
+                                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Customize in Image Studio</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -337,37 +527,104 @@ export function ChatWorkspace() {
 
         {/* Chat Input Bar */}
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 md:px-8 py-3">
-          <form onSubmit={handleSubmit} className="max-w-3xl mx-auto flex items-end gap-2.5">
-            <label htmlFor="chat-message-input" className="sr-only">
-              Message BRIVS AI
-            </label>
-            <textarea
-              id="chat-message-input"
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void sendMessage(input);
+          <div className="max-w-3xl mx-auto space-y-2">
+            {attachedImage && (
+              <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={attachedImage.previewUrl}
+                    alt={attachedImage.name}
+                    className="w-10 h-10 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                    {attachedImage.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Remove attached image"
+                  onClick={() => setAttachedImage(null)}
+                  className="p-1 rounded text-slate-500 hover:text-red-600"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) readImageFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Attach image"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-10 w-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+              >
+                <Paperclip className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Toggle image generation mode"
+                aria-pressed={imageMode}
+                onClick={() => setImageMode((prev) => !prev)}
+                className={`h-10 px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  imageMode
+                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{imageMode ? 'Image: On' : 'Create Image'}</span>
+              </button>
+              <label htmlFor="chat-message-input" className="sr-only">
+                Message BRIVS AI
+              </label>
+              <textarea
+                id="chat-message-input"
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  const item = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'));
+                  const file = item?.getAsFile();
+                  if (file) readImageFile(file);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void sendMessage(input);
+                  }
+                }}
+                placeholder={
+                  imageMode
+                    ? 'Describe the image or logo you want BRIVS AI to create...'
+                    : 'Ask anything, request an image, or paste a screenshot...'
                 }
-              }}
-              placeholder="Ask anything or describe an idea..."
-              className="flex-1 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 text-sm md:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            <button
-              type="submit"
-              disabled={isStreaming || !input.trim()}
-              aria-label="Send message"
-              className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
-            >
-              {isStreaming ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <ArrowUp className="w-4 h-4" aria-hidden="true" />
-              )}
-            </button>
-          </form>
+                className="flex-1 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 text-sm md:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={isStreaming || (!input.trim() && !attachedImage)}
+                aria-label="Send message"
+                className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+              >
+                {isStreaming ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </div>

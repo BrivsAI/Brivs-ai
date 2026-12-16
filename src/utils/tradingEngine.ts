@@ -10,8 +10,15 @@ export interface MarketCandle {
 export interface MarketSeriesPoint extends MarketCandle {
   sma20: number | null;
   sma50: number | null;
+  ema9: number | null;
+  ema21: number | null;
+  bbUpper: number | null;
+  bbLower: number | null;
   rsi14: number | null;
   atr14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  macdHist: number | null;
 }
 
 export interface MarketAnalysisSummary {
@@ -27,12 +34,18 @@ export interface MarketAnalysisSummary {
   lowRange: number;
   sma20: number | null;
   sma50: number | null;
+  ema9: number | null;
+  ema21: number | null;
   rsi14: number | null;
   atr14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
   latestVolume: number;
   avgVolume: number;
   volumeRatio: number;
   trendContext: string;
+  supportLevels: number[];
+  resistanceLevels: number[];
   series: MarketSeriesPoint[];
 }
 
@@ -49,6 +62,13 @@ export interface PaperTradeRecord {
   tradeDate: string;
 }
 
+export interface JournalSetupMetric {
+  setup: string;
+  count: number;
+  winRatePct: number;
+  totalPnl: number;
+}
+
 export interface JournalStats {
   totalTrades: number;
   winCount: number;
@@ -58,6 +78,66 @@ export interface JournalStats {
   avgPnl: number;
   bestTrade: number;
   worstTrade: number;
+  profitFactor: number | null;
+  maxDrawdown: number;
+  expectancy: number;
+  equityCurve: Array<{ label: string; equity: number }>;
+  bySetup: JournalSetupMetric[];
+}
+
+export interface PositionSizeInput {
+  accountSize: number;
+  riskPct: number;
+  entryPrice: number;
+  stopLoss: number;
+  targetPrice: number;
+  direction: 'Long' | 'Short';
+}
+
+export interface PositionSizeResult {
+  valid: boolean;
+  error?: string;
+  riskDollars: number;
+  riskPerShare: number;
+  shares: number;
+  positionValue: number;
+  positionPctOfAccount: number;
+  rewardDollars: number;
+  riskRewardRatio: number;
+  breakevenWinRatePct: number;
+  warnings: string[];
+}
+
+export type BacktestStrategyId = 'sma-cross' | 'ema-pullback' | 'rsi-reversion';
+
+export interface BacktestConfig {
+  strategy: BacktestStrategyId;
+  initialCapital: number;
+  stopAtrMult: number;
+  takeProfitR: number;
+}
+
+export interface BacktestTrade {
+  entryDate: string;
+  exitDate: string;
+  direction: 'Long';
+  entryPrice: number;
+  exitPrice: number;
+  returnPct: number;
+  pnl: number;
+  exitReason: 'Signal' | 'Stop' | 'Target' | 'End';
+}
+
+export interface BacktestResult {
+  strategyName: string;
+  totalReturnPct: number;
+  endingEquity: number;
+  maxDrawdownPct: number;
+  winRatePct: number;
+  profitFactor: number | null;
+  tradeCount: number;
+  equityCurve: Array<{ date: string; equity: number }>;
+  trades: BacktestTrade[];
 }
 
 function splitCsvLine(line: string): string[] {
@@ -234,6 +314,123 @@ export function calculateATR(candles: MarketCandle[], period = 14): (number | nu
   return out;
 }
 
+export function calculateEMA(values: number[], period: number): (number | null)[] {
+  const out: (number | null)[] = new Array(values.length).fill(null);
+  if (period <= 0 || values.length < period) return out;
+
+  let sum = 0;
+  for (let i = 0; i < period; i++) {
+    sum += values[i];
+  }
+  let ema = sum / period;
+  out[period - 1] = Number(ema.toFixed(4));
+
+  const k = 2 / (period + 1);
+  for (let i = period; i < values.length; i++) {
+    ema = values[i] * k + ema * (1 - k);
+    out[i] = Number(ema.toFixed(4));
+  }
+  return out;
+}
+
+export function calculateBollingerBands(
+  values: number[],
+  period = 20,
+  stdMult = 2
+): { upper: (number | null)[]; lower: (number | null)[] } {
+  const upper: (number | null)[] = new Array(values.length).fill(null);
+  const lower: (number | null)[] = new Array(values.length).fill(null);
+  if (period <= 1 || values.length < period) return { upper, lower };
+
+  for (let i = period - 1; i < values.length; i++) {
+    const slice = values.slice(i - period + 1, i + 1);
+    const mean = slice.reduce((acc, v) => acc + v, 0) / period;
+    const variance = slice.reduce((acc, v) => acc + (v - mean) ** 2, 0) / period;
+    const sd = Math.sqrt(variance);
+    upper[i] = Number((mean + stdMult * sd).toFixed(4));
+    lower[i] = Number((mean - stdMult * sd).toFixed(4));
+  }
+  return { upper, lower };
+}
+
+export function calculateMACD(values: number[]): {
+  macd: (number | null)[];
+  signal: (number | null)[];
+  hist: (number | null)[];
+} {
+  const ema12 = calculateEMA(values, 12);
+  const ema26 = calculateEMA(values, 26);
+  const macd: (number | null)[] = values.map((_, i) => {
+    const a = ema12[i];
+    const b = ema26[i];
+    if (a === null || b === null) return null;
+    return Number((a - b).toFixed(4));
+  });
+
+  const validMacd = macd.filter((v): v is number => v !== null);
+  const signalCompact = calculateEMA(validMacd, 9);
+  const signal: (number | null)[] = new Array(values.length).fill(null);
+  const hist: (number | null)[] = new Array(values.length).fill(null);
+
+  let validIdx = 0;
+  for (let i = 0; i < values.length; i++) {
+    if (macd[i] !== null) {
+      const s = signalCompact[validIdx] ?? null;
+      signal[i] = s;
+      if (s !== null) {
+        hist[i] = Number((macd[i]! - s).toFixed(4));
+      }
+      validIdx++;
+    }
+  }
+  return { macd, signal, hist };
+}
+
+export function findSwingLevels(candles: MarketCandle[]): {
+  support: number[];
+  resistance: number[];
+} {
+  if (candles.length < 7) return { support: [], resistance: [] };
+  const supportRaw: number[] = [];
+  const resistanceRaw: number[] = [];
+
+  for (let i = 2; i < candles.length - 2; i++) {
+    const c = candles[i];
+    if (
+      c.low <= candles[i - 1].low &&
+      c.low <= candles[i - 2].low &&
+      c.low <= candles[i + 1].low &&
+      c.low <= candles[i + 2].low
+    ) {
+      supportRaw.push(Number(c.low.toFixed(2)));
+    }
+    if (
+      c.high >= candles[i - 1].high &&
+      c.high >= candles[i - 2].high &&
+      c.high >= candles[i + 1].high &&
+      c.high >= candles[i + 2].high
+    ) {
+      resistanceRaw.push(Number(c.high.toFixed(2)));
+    }
+  }
+
+  const dedupeLevels = (levels: number[]) => {
+    const out: number[] = [];
+    for (const lvl of levels.slice(-8).reverse()) {
+      if (!out.some((existing) => Math.abs(existing - lvl) / Math.max(1, lvl) < 0.012)) {
+        out.push(lvl);
+      }
+      if (out.length >= 3) break;
+    }
+    return out.sort((a, b) => a - b);
+  };
+
+  return {
+    support: dedupeLevels(supportRaw),
+    resistance: dedupeLevels(resistanceRaw),
+  };
+}
+
 export function analyzeMarketData(
   candles: MarketCandle[],
   symbolLabel = 'Imported Dataset'
@@ -241,8 +438,13 @@ export function analyzeMarketData(
   const closes = candles.map((c) => c.close);
   const sma20Arr = calculateSMA(closes, 20);
   const sma50Arr = calculateSMA(closes, 50);
+  const ema9Arr = calculateEMA(closes, 9);
+  const ema21Arr = calculateEMA(closes, 21);
+  const bb = calculateBollingerBands(closes, 20, 2);
+  const macdSet = calculateMACD(closes);
   const rsi14Arr = calculateRSI(closes, 14);
   const atr14Arr = calculateATR(candles, 14);
+  const swings = findSwingLevels(candles);
 
   const lastIdx = candles.length - 1;
   const firstClose = candles[0].close;
@@ -267,8 +469,12 @@ export function analyzeMarketData(
 
   const sma20 = sma20Arr[lastIdx];
   const sma50 = sma50Arr[lastIdx];
+  const ema9 = ema9Arr[lastIdx];
+  const ema21 = ema21Arr[lastIdx];
   const rsi14 = rsi14Arr[lastIdx];
   const atr14 = atr14Arr[lastIdx];
+  const macd = macdSet.macd[lastIdx];
+  const macdSignal = macdSet.signal[lastIdx];
 
   let trendContext = 'Insufficient history for 20/50 SMA';
   if (sma20 !== null && sma50 !== null) {
@@ -287,8 +493,15 @@ export function analyzeMarketData(
     ...c,
     sma20: sma20Arr[idx],
     sma50: sma50Arr[idx],
+    ema9: ema9Arr[idx],
+    ema21: ema21Arr[idx],
+    bbUpper: bb.upper[idx],
+    bbLower: bb.lower[idx],
     rsi14: rsi14Arr[idx],
     atr14: atr14Arr[idx],
+    macd: macdSet.macd[idx],
+    macdSignal: macdSet.signal[idx],
+    macdHist: macdSet.hist[idx],
   }));
 
   return {
@@ -304,12 +517,18 @@ export function analyzeMarketData(
     lowRange,
     sma20,
     sma50,
+    ema9,
+    ema21,
     rsi14,
     atr14,
+    macd,
+    macdSignal,
     latestVolume,
     avgVolume,
     volumeRatio,
     trendContext,
+    supportLevels: swings.support,
+    resistanceLevels: swings.resistance,
     series,
   };
 }
@@ -338,22 +557,73 @@ export function calculateJournalStats(trades: PaperTradeRecord[]): JournalStats 
       avgPnl: 0,
       bestTrade: 0,
       worstTrade: 0,
+      profitFactor: null,
+      maxDrawdown: 0,
+      expectancy: 0,
+      equityCurve: [],
+      bySetup: [],
     };
   }
 
   let winCount = 0;
   let lossCount = 0;
   let totalPnl = 0;
+  let grossProfit = 0;
+  let grossLoss = 0;
   let bestTrade = trades[0].pnl;
   let worstTrade = trades[0].pnl;
 
-  for (const t of trades) {
-    if (t.pnl > 0) winCount++;
-    else if (t.pnl < 0) lossCount++;
+  const chronological = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
+  let running = 0;
+  let peak = 0;
+  let maxDrawdown = 0;
+  const equityCurve: Array<{ label: string; equity: number }> = [];
+  const setupMap = new Map<string, { count: number; wins: number; totalPnl: number }>();
+
+  for (const t of chronological) {
+    if (t.pnl > 0) {
+      winCount++;
+      grossProfit += t.pnl;
+    } else if (t.pnl < 0) {
+      lossCount++;
+      grossLoss += Math.abs(t.pnl);
+    }
     totalPnl += t.pnl;
     if (t.pnl > bestTrade) bestTrade = t.pnl;
     if (t.pnl < worstTrade) worstTrade = t.pnl;
+
+    running += t.pnl;
+    if (running > peak) peak = running;
+    const dd = peak - running;
+    if (dd > maxDrawdown) maxDrawdown = dd;
+    equityCurve.push({
+      label: `${t.symbol} (${t.tradeDate})`,
+      equity: Number(running.toFixed(2)),
+    });
+
+    const setupKey = t.setup?.trim() || 'Untagged';
+    const existing = setupMap.get(setupKey) ?? { count: 0, wins: 0, totalPnl: 0 };
+    existing.count += 1;
+    if (t.pnl > 0) existing.wins += 1;
+    existing.totalPnl += t.pnl;
+    setupMap.set(setupKey, existing);
   }
+
+  const profitFactor =
+    grossLoss > 0
+      ? Number((grossProfit / grossLoss).toFixed(2))
+      : grossProfit > 0
+      ? 99.9
+      : null;
+
+  const bySetup: JournalSetupMetric[] = Array.from(setupMap.entries())
+    .map(([setup, data]) => ({
+      setup,
+      count: data.count,
+      winRatePct: Number(((data.wins / data.count) * 100).toFixed(1)),
+      totalPnl: Number(data.totalPnl.toFixed(2)),
+    }))
+    .sort((a, b) => b.totalPnl - a.totalPnl);
 
   return {
     totalTrades: trades.length,
@@ -364,6 +634,269 @@ export function calculateJournalStats(trades: PaperTradeRecord[]): JournalStats 
     avgPnl: Number((totalPnl / trades.length).toFixed(2)),
     bestTrade: Number(bestTrade.toFixed(2)),
     worstTrade: Number(worstTrade.toFixed(2)),
+    profitFactor,
+    maxDrawdown: Number(maxDrawdown.toFixed(2)),
+    expectancy: Number((totalPnl / trades.length).toFixed(2)),
+    equityCurve,
+    bySetup,
+  };
+}
+
+export function calculatePositionSize(input: PositionSizeInput): PositionSizeResult {
+  const { accountSize, riskPct, entryPrice, stopLoss, targetPrice, direction } = input;
+  if (
+    !Number.isFinite(accountSize) ||
+    accountSize <= 0 ||
+    !Number.isFinite(riskPct) ||
+    riskPct <= 0 ||
+    !Number.isFinite(entryPrice) ||
+    entryPrice <= 0 ||
+    !Number.isFinite(stopLoss) ||
+    stopLoss <= 0
+  ) {
+    return {
+      valid: false,
+      error: 'Enter positive values for account equity, risk %, entry, and stop loss.',
+      riskDollars: 0,
+      riskPerShare: 0,
+      shares: 0,
+      positionValue: 0,
+      positionPctOfAccount: 0,
+      rewardDollars: 0,
+      riskRewardRatio: 0,
+      breakevenWinRatePct: 0,
+      warnings: [],
+    };
+  }
+
+  if (direction === 'Long' && stopLoss >= entryPrice) {
+    return {
+      valid: false,
+      error: 'For a Long trade, stop loss must be below the entry price.',
+      riskDollars: 0,
+      riskPerShare: 0,
+      shares: 0,
+      positionValue: 0,
+      positionPctOfAccount: 0,
+      rewardDollars: 0,
+      riskRewardRatio: 0,
+      breakevenWinRatePct: 0,
+      warnings: [],
+    };
+  }
+
+  if (direction === 'Short' && stopLoss <= entryPrice) {
+    return {
+      valid: false,
+      error: 'For a Short trade, stop loss must be above the entry price.',
+      riskDollars: 0,
+      riskPerShare: 0,
+      shares: 0,
+      positionValue: 0,
+      positionPctOfAccount: 0,
+      rewardDollars: 0,
+      riskRewardRatio: 0,
+      breakevenWinRatePct: 0,
+      warnings: [],
+    };
+  }
+
+  const riskDollars = Number(((accountSize * riskPct) / 100).toFixed(2));
+  const riskPerShare = Number(Math.abs(entryPrice - stopLoss).toFixed(4));
+  const shares = Math.max(0, Math.floor((riskDollars / riskPerShare) * 100) / 100);
+  const positionValue = Number((shares * entryPrice).toFixed(2));
+  const positionPctOfAccount = Number(((positionValue / accountSize) * 100).toFixed(1));
+
+  const rewardPerShare =
+    Number.isFinite(targetPrice) && targetPrice > 0
+      ? direction === 'Long'
+        ? Math.max(0, targetPrice - entryPrice)
+        : Math.max(0, entryPrice - targetPrice)
+      : riskPerShare * 2;
+
+  const rewardDollars = Number((shares * rewardPerShare).toFixed(2));
+  const riskRewardRatio = riskPerShare > 0 ? Number((rewardPerShare / riskPerShare).toFixed(2)) : 0;
+  const breakevenWinRatePct =
+    riskRewardRatio > 0 ? Number(((1 / (1 + riskRewardRatio)) * 100).toFixed(1)) : 100;
+
+  const warnings: string[] = [];
+  if (riskPct > 2) {
+    warnings.push('Risk per trade exceeds 2% of equity — elevated drawdown risk.');
+  }
+  if (positionPctOfAccount > 100) {
+    warnings.push('Calculated position size exceeds 100% of account cash (requires margin).');
+  }
+  if (riskRewardRatio > 0 && riskRewardRatio < 1.5) {
+    warnings.push('Reward-to-risk is below 1.5R — requires a higher win rate to stay positive.');
+  }
+
+  return {
+    valid: true,
+    riskDollars,
+    riskPerShare,
+    shares,
+    positionValue,
+    positionPctOfAccount,
+    rewardDollars,
+    riskRewardRatio,
+    breakevenWinRatePct,
+    warnings,
+  };
+}
+
+export function runStrategyBacktest(
+  candles: MarketCandle[],
+  config: BacktestConfig
+): BacktestResult {
+  const closes = candles.map((c) => c.close);
+  const sma20 = calculateSMA(closes, 20);
+  const sma50 = calculateSMA(closes, 50);
+  const ema9 = calculateEMA(closes, 9);
+  const ema21 = calculateEMA(closes, 21);
+  const rsi14 = calculateRSI(closes, 14);
+  const atr14 = calculateATR(candles, 14);
+
+  const strategyNames: Record<BacktestStrategyId, string> = {
+    'sma-cross': '20 / 50 SMA Trend Cross',
+    'ema-pullback': '9 / 21 EMA Momentum Cross',
+    'rsi-reversion': 'RSI (14) Mean Reversion (<32 / >68)',
+  };
+
+  let equity = config.initialCapital;
+  let peakEquity = equity;
+  let maxDrawdownPct = 0;
+
+  let inPosition = false;
+  let entryPrice = 0;
+  let entryDate = '';
+  let stopPrice = 0;
+  let targetPrice = 0;
+  let shares = 0;
+
+  const trades: BacktestTrade[] = [];
+  const equityCurve: Array<{ date: string; equity: number }> = [];
+
+  for (let i = 1; i < candles.length; i++) {
+    const bar = candles[i];
+    const atr = atr14[i] ?? bar.close * 0.02;
+
+    if (inPosition) {
+      let exitPrice: number | null = null;
+      let exitReason: BacktestTrade['exitReason'] | null = null;
+
+      if (bar.low <= stopPrice) {
+        exitPrice = stopPrice;
+        exitReason = 'Stop';
+      } else if (bar.high >= targetPrice) {
+        exitPrice = targetPrice;
+        exitReason = 'Target';
+      } else {
+        const shouldExitSignal =
+          config.strategy === 'sma-cross'
+            ? sma20[i] !== null && sma50[i] !== null && sma20[i]! < sma50[i]!
+            : config.strategy === 'ema-pullback'
+            ? ema9[i] !== null && ema21[i] !== null && ema9[i]! < ema21[i]!
+            : rsi14[i] !== null && rsi14[i]! >= 68;
+
+        if (shouldExitSignal) {
+          exitPrice = bar.close;
+          exitReason = 'Signal';
+        }
+      }
+
+      if (exitPrice !== null && exitReason !== null) {
+        const pnl = Number(((exitPrice - entryPrice) * shares).toFixed(2));
+        const returnPct = Number((((exitPrice - entryPrice) / entryPrice) * 100).toFixed(2));
+        equity = Number((equity + pnl).toFixed(2));
+        trades.push({
+          entryDate,
+          exitDate: bar.date,
+          direction: 'Long',
+          entryPrice: Number(entryPrice.toFixed(2)),
+          exitPrice: Number(exitPrice.toFixed(2)),
+          returnPct,
+          pnl,
+          exitReason,
+        });
+        inPosition = false;
+      }
+    } else {
+      const shouldEnter =
+        config.strategy === 'sma-cross'
+          ? sma20[i] !== null &&
+            sma50[i] !== null &&
+            sma20[i - 1] !== null &&
+            sma50[i - 1] !== null &&
+            sma20[i]! > sma50[i]! &&
+            bar.close > sma20[i]!
+          : config.strategy === 'ema-pullback'
+          ? ema9[i] !== null &&
+            ema21[i] !== null &&
+            ema9[i - 1] !== null &&
+            ema21[i - 1] !== null &&
+            ema9[i]! > ema21[i]! &&
+            ((ema9[i - 1]! <= ema21[i - 1]!) || (candles[i - 1].low <= ema21[i - 1]! && bar.close > ema9[i]!))
+          : rsi14[i] !== null && rsi14[i]! <= 32;
+
+      if (shouldEnter && bar.close > 0) {
+        entryPrice = bar.close;
+        entryDate = bar.date;
+        const stopDist = Math.max(bar.close * 0.005, atr * config.stopAtrMult);
+        stopPrice = Math.max(0.01, entryPrice - stopDist);
+        targetPrice = entryPrice + stopDist * config.takeProfitR;
+        shares = equity / entryPrice;
+        inPosition = true;
+      }
+    }
+
+    const markToMarket = inPosition
+      ? Number((equity + (bar.close - entryPrice) * shares).toFixed(2))
+      : equity;
+    if (markToMarket > peakEquity) peakEquity = markToMarket;
+    const ddPct = peakEquity > 0 ? ((peakEquity - markToMarket) / peakEquity) * 100 : 0;
+    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+    equityCurve.push({ date: bar.date, equity: markToMarket });
+  }
+
+  if (inPosition && candles.length > 0) {
+    const last = candles[candles.length - 1];
+    const pnl = Number(((last.close - entryPrice) * shares).toFixed(2));
+    const returnPct = Number((((last.close - entryPrice) / entryPrice) * 100).toFixed(2));
+    equity = Number((equity + pnl).toFixed(2));
+    trades.push({
+      entryDate,
+      exitDate: last.date,
+      direction: 'Long',
+      entryPrice: Number(entryPrice.toFixed(2)),
+      exitPrice: Number(last.close.toFixed(2)),
+      returnPct,
+      pnl,
+      exitReason: 'End',
+    });
+  }
+
+  const wins = trades.filter((t) => t.pnl > 0);
+  const grossWin = wins.reduce((s, t) => s + t.pnl, 0);
+  const grossLoss = trades.filter((t) => t.pnl < 0).reduce((s, t) => s + Math.abs(t.pnl), 0);
+  const totalReturnPct = Number(
+    (((equity - config.initialCapital) / config.initialCapital) * 100).toFixed(2)
+  );
+
+  return {
+    strategyName: strategyNames[config.strategy],
+    totalReturnPct,
+    endingEquity: Number(equity.toFixed(2)),
+    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
+    winRatePct: trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0,
+    profitFactor:
+      grossLoss > 0
+        ? Number((grossWin / grossLoss).toFixed(2))
+        : grossWin > 0
+        ? 99.9
+        : null,
+    tradeCount: trades.length,
+    equityCurve,
+    trades,
   };
 }
 

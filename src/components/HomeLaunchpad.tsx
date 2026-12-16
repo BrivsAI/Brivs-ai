@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  Briefcase,
   CheckSquare,
   FileText,
   Globe,
   Hammer,
+  Image,
   MessageSquare,
+  Monitor,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import type { WorkspaceView } from '../utils/brivsHelpers';
@@ -35,6 +38,20 @@ const LAUNCH_CARDS: LaunchCard[] = [
     icon: Hammer,
   },
   {
+    id: 'hub',
+    title: 'Notes, Email & Ops',
+    description: 'Smart notes with 4 AI specialist colleagues, AI email studio, client pipeline CRM, and executive daily briefs.',
+    example: 'Draft client emails, track deals, and summarize your day',
+    icon: Briefcase,
+  },
+  {
+    id: 'images',
+    title: 'Image Studio',
+    description: 'Create downloadable PNG & SVG graphics with Groq or OpenRouter, plus diffusion photos when enabled.',
+    example: 'Design logos, product mockups, and banners',
+    icon: Image,
+  },
+  {
     id: 'workflows',
     title: 'Get Things Done',
     description: 'Organize tasks, build repeatable checklists, and let BRIVS AI draft each step with you.',
@@ -44,8 +61,8 @@ const LAUNCH_CARDS: LaunchCard[] = [
   {
     id: 'trading',
     title: 'Trading & Markets',
-    description: 'Analyze historical CSV market data, compare Bull vs Bear scenarios, and track paper trades.',
-    example: 'Calculate SMA, RSI, ATR and review your journal',
+    description: 'Chart overlays, chart screenshot AI, strategy backtesting, position sizing, watchlist gameplans, and paper journal.',
+    example: 'Backtest strategies, size risk, and review setups',
     icon: BarChart3,
   },
   {
@@ -61,6 +78,13 @@ const LAUNCH_CARDS: LaunchCard[] = [
     description: 'Upload documents, notes, PDFs, or screenshots and ask questions in plain English.',
     example: 'Summarize notes and extract action items',
     icon: FileText,
+  },
+  {
+    id: 'copilot',
+    title: 'Screen Copilot',
+    description: 'Share a browser tab or screen window for live AI observation, guided next clicks, and local bridge setup.',
+    example: 'Live screen vision & desktop takeover guide',
+    icon: Monitor,
   },
 ];
 
@@ -132,7 +156,7 @@ export function HomeLaunchpad() {
             Start with a workspace
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            6 integrated tools · ready to use
+            9 integrated tools · ready to use
           </span>
         </div>
 

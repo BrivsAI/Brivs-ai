@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   analyzeMarketData,
   calculateATR,
+  calculateEMA,
   calculateJournalStats,
   calculatePaperTradePnl,
+  calculatePositionSize,
   calculateRSI,
   calculateSMA,
   exportTradesToCsv,
   parseMarketCsv,
+  runStrategyBacktest,
   SAMPLE_MARKET_CSV,
 } from './tradingEngine';
 
@@ -115,4 +118,64 @@ test('calculateJournalStats and exportTradesToCsv compute metrics and escape fie
   const csv = exportTradesToCsv(trades);
   assert.ok(csv.includes('"Pullback, 20 SMA"'));
   assert.ok(csv.includes('70.00'));
+  assert.equal(stats.profitFactor, 3.5);
+  assert.equal(stats.maxDrawdown, 20);
+  assert.equal(stats.bySetup.length, 2);
+});
+
+test('calculateEMA computes exponential smoothing accurately', () => {
+  const ema = calculateEMA([10, 12, 14, 16, 18], 3);
+  assert.equal(ema[0], null);
+  assert.equal(ema[1], null);
+  assert.equal(ema[2], 12);
+  assert.equal(ema[3], 14);
+  assert.equal(ema[4], 16);
+});
+
+test('calculatePositionSize enforces stop placement and computes R:R cleanly', () => {
+  const invalidLong = calculatePositionSize({
+    accountSize: 10000,
+    riskPct: 1,
+    entryPrice: 100,
+    stopLoss: 102,
+    targetPrice: 110,
+    direction: 'Long',
+  });
+  assert.equal(invalidLong.valid, false);
+
+  const validShort = calculatePositionSize({
+    accountSize: 10000,
+    riskPct: 1,
+    entryPrice: 100,
+    stopLoss: 105,
+    targetPrice: 85,
+    direction: 'Short',
+  });
+  assert.equal(validShort.valid, true);
+  assert.equal(validShort.riskDollars, 100);
+  assert.equal(validShort.shares, 20);
+  assert.equal(validShort.riskRewardRatio, 3);
+  assert.equal(validShort.breakevenWinRatePct, 25);
+});
+
+test('runStrategyBacktest simulates trades and equity curve on sample CSV', () => {
+  const candles = parseMarketCsv(SAMPLE_MARKET_CSV);
+  const smaRes = runStrategyBacktest(candles, {
+    strategy: 'sma-cross',
+    initialCapital: 10000,
+    stopAtrMult: 1.5,
+    takeProfitR: 2,
+  });
+  assert.equal(smaRes.equityCurve.length, candles.length - 1);
+  assert.ok(smaRes.endingEquity > 0);
+  assert.ok(smaRes.tradeCount >= 1);
+
+  const emaRes = runStrategyBacktest(candles, {
+    strategy: 'ema-pullback',
+    initialCapital: 10000,
+    stopAtrMult: 1.5,
+    takeProfitR: 2,
+  });
+  assert.equal(emaRes.equityCurve.length, candles.length - 1);
+  assert.ok(emaRes.endingEquity > 0);
 });

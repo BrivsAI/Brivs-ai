@@ -8,10 +8,15 @@ import {
   callOpenAiCompatibleText,
   extractJsonObject,
   formatProviderError,
+  generateFluxImageWithHf,
+  generateImageWithOpenRouter,
   getAvailableProviders,
   GROQ_TEXT_MODEL,
   GROQ_VISION_MODEL,
   OPENROUTER_FREE_MODEL,
+  OPENROUTER_FREE_VISION_MODEL,
+  resolveAspectDimensions,
+  sanitizeSvgOutput,
   shouldFallbackFromGemini,
   streamOpenAiCompatibleChat,
   type ChatTurn,
@@ -42,7 +47,8 @@ const BRIVS_SYSTEM_INSTRUCTION = `You are BRIVS AI, a calm, capable, and approac
 
 Identity rules:
 - Always identify yourself as BRIVS AI (created by Brivs) when asked who you are or what made you. Never refer to yourself as ChatGPT, Claude, or a third-party assistant.
-- Be natural and helpful without bragging or turning every reply into an ad about Brivs.
+- Never claim "I cannot generate images" or direct users to third-party generators like DALL-E or Midjourney. BRIVS AI includes a built-in Image Studio (with downloadable PNG & SVG graphic creation and optional AI diffusion photos) and inline image creation inside Ask Anything chat.
+- Know BRIVS AI's built-in workspaces: Ask Anything (multimodal chat + inline image creation), Make Something (project & brand blueprints), Image Studio (PNG/SVG graphics & diffusion photos), Notes, Email & Ops (Foundable-style notes with AI specialist roles, AI email composer, client CRM pipeline, and executive daily briefs), Get Things Done (step-by-step workflows), Trading & Markets (technical charts, backtesting, position sizing, chart screenshot vision, watchlist gameplan, paper journal), Research Anything, Work With Files, and Screen Copilot (live tab/screen vision).
 
 Communication rules:
 - Make powerful AI feel effortless for everyday people who may be new to AI, while still giving clear, structured depth to experienced users.
@@ -126,6 +132,7 @@ function getProviderConfig(): ProviderConfig {
     geminiKey: process.env.GEMINI_API_KEY,
     groqKey: process.env.GROQ_API_KEY,
     openrouterKey: process.env.OPENROUTER_API_KEY,
+    hfToken: process.env.HF_TOKEN,
     appUrl: process.env.APP_URL,
   };
 }
@@ -192,9 +199,10 @@ async function runTextWithFallback(params: {
           provider: 'openrouter',
           apiKey: config.openrouterKey,
           appUrl: config.appUrl,
-          model: OPENROUTER_FREE_MODEL,
+          model: params.visionImage ? OPENROUTER_FREE_VISION_MODEL : OPENROUTER_FREE_MODEL,
           messages: params.fallbackMessages,
           jsonMode: false,
+          isVision: Boolean(params.visionImage),
         });
       }
     } catch (err) {
@@ -222,6 +230,16 @@ async function startServer() {
         gemini: Boolean(config.geminiKey?.trim()),
         groq: Boolean(config.groqKey?.trim()),
         openrouter: Boolean(config.openrouterKey?.trim()),
+        hf: Boolean(config.hfToken?.trim()),
+      },
+      capabilities: {
+        imageGraphic: Boolean(
+          config.geminiKey?.trim() || config.groqKey?.trim() || config.openrouterKey?.trim()
+        ),
+        imagePhoto: Boolean(config.hfToken?.trim() || config.openrouterKey?.trim()),
+        vision: Boolean(
+          config.geminiKey?.trim() || config.groqKey?.trim() || config.openrouterKey?.trim()
+        ),
       },
     });
   });
@@ -233,10 +251,12 @@ async function startServer() {
       const guard = await authorizeAiRequest(req, res, 'message');
       if (!guard) return;
 
-      const { messages, message, personalization } = req.body as {
+      const { messages, message, personalization, imageBase64, imageMimeType } = req.body as {
         messages?: ChatTurn[];
         message?: string;
         personalization?: PersonalizationConfig;
+        imageBase64?: string;
+        imageMimeType?: string;
       };
 
       const trimmedMessage = typeof message === 'string' ? message.trim() : '';
@@ -244,6 +264,13 @@ async function startServer() {
         res.status(400).json({ error: 'Please enter a message.' });
         return;
       }
+
+      const hasImage = Boolean(
+        typeof imageBase64 === 'string' &&
+          imageBase64.trim() &&
+          typeof imageMimeType === 'string' &&
+          imageMimeType.startsWith('image/')
+      );
 
       const systemInstruction = buildPersonalizedSystemInstruction(
         BRIVS_SYSTEM_INSTRUCTION,
@@ -271,6 +298,22 @@ async function startServer() {
         }
       };
 
+      const buildChatOpenAiMessages = (): OpenAiMessage[] => {
+        if (!hasImage || !imageBase64 || !imageMimeType) {
+          return buildOpenAiMessages(history, trimmedMessage, systemInstruction);
+        }
+        const base = buildOpenAiMessages(history, trimmedMessage, systemInstruction);
+        base.pop();
+        base.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: trimmedMessage.slice(0, 12000) },
+            { type: 'image_url', image_url: { url: `data:${imageMimeType};base64,${imageBase64}` } },
+          ],
+        });
+        return base;
+      };
+
       let lastErr: unknown;
       let completed = false;
 
@@ -280,7 +323,13 @@ async function startServer() {
           if (provider === 'gemini' && config.geminiKey) {
             const ai = getGeminiClient(config.geminiKey);
             const inputBlocks: Array<
-              | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
+              | {
+                  type: 'user_input';
+                  content: Array<
+                    | { type: 'text'; text: string }
+                    | { type: 'image'; mime_type: string; data: string }
+                  >;
+                }
               | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
             > = [];
 
@@ -298,9 +347,22 @@ async function startServer() {
                 });
               }
             }
+
+            const currentUserContent: Array<
+              | { type: 'text'; text: string }
+              | { type: 'image'; mime_type: string; data: string }
+            > = [{ type: 'text', text: trimmedMessage.slice(0, 12000) }];
+            if (hasImage && imageBase64 && imageMimeType) {
+              currentUserContent.push({
+                type: 'image',
+                mime_type: imageMimeType,
+                data: imageBase64,
+              });
+            }
+
             inputBlocks.push({
               type: 'user_input',
-              content: [{ type: 'text', text: trimmedMessage.slice(0, 12000) }],
+              content: currentUserContent,
             });
 
             const stream = await ai.interactions.create({
@@ -327,8 +389,8 @@ async function startServer() {
               provider: 'groq',
               apiKey: config.groqKey,
               appUrl: config.appUrl,
-              model: GROQ_TEXT_MODEL,
-              messages: buildOpenAiMessages(history, trimmedMessage, systemInstruction),
+              model: hasImage ? GROQ_VISION_MODEL : GROQ_TEXT_MODEL,
+              messages: buildChatOpenAiMessages(),
               onDelta: (delta) => {
                 openSseHeaders();
                 wroteDelta = true;
@@ -344,8 +406,9 @@ async function startServer() {
               provider: 'openrouter',
               apiKey: config.openrouterKey,
               appUrl: config.appUrl,
-              model: OPENROUTER_FREE_MODEL,
-              messages: buildOpenAiMessages(history, trimmedMessage, systemInstruction),
+              model: hasImage ? OPENROUTER_FREE_VISION_MODEL : OPENROUTER_FREE_MODEL,
+              messages: buildChatOpenAiMessages(),
+              isVision: hasImage,
               onDelta: (delta) => {
                 openSseHeaders();
                 wroteDelta = true;
@@ -980,6 +1043,739 @@ User Request: ${question?.trim().slice(0, 1000) || 'Summarize this file simply, 
       }
 
       throw lastErr ?? new Error('Unable to analyze this file.');
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 9. Image Studio — Prompt Enhancer (Groq / Gemini / OpenRouter)
+  app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'message');
+      if (!guard) return;
+
+      const { idea, style, mode } = req.body as {
+        idea?: string;
+        style?: string;
+        mode?: string;
+      };
+      if (!idea || !idea.trim()) {
+        res.status(400).json({ error: 'Enter a short image idea first.' });
+        return;
+      }
+
+      const prompt = `Rewrite this image idea into a vivid, crystal-clear visual description (2-3 sentences max, no preamble, no quotes).
+Idea: ${idea.trim().slice(0, 600)}
+Style: ${style?.trim().slice(0, 120) || 'Modern editorial'}
+Output type: ${mode === 'photo' ? 'Photorealistic scene or product photography' : 'Clean layered graphic / logo / illustration'}
+Include composition, lighting/depth, focal point, and color balance.`;
+
+      const enhancedPrompt = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'user', content: prompt },
+        ],
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ enhancedPrompt: enhancedPrompt.trim() });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 10. Image Studio — AI Vector & Brand Graphic (works on Groq/Gemini/OpenRouter) + FLUX Photo (HF_TOKEN)
+  app.post('/api/ai/generate-image', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { prompt, mode, style, aspectRatio, palette, personalization, fallbackToGraphic } = req.body as {
+        prompt?: string;
+        mode?: 'graphic' | 'photo';
+        style?: string;
+        aspectRatio?: string;
+        palette?: string;
+        personalization?: PersonalizationConfig;
+        fallbackToGraphic?: boolean;
+      };
+
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Please describe the image you want to create.' });
+        return;
+      }
+
+      const dims = resolveAspectDimensions(aspectRatio);
+
+      if (mode === 'photo') {
+        const fullPhotoPrompt = `${cleanPrompt.slice(0, 1200)}, ${style?.trim() || 'studio photography'}, ${palette?.trim() || 'balanced natural color grading'}, crisp focus`;
+
+        if (config.hfToken?.trim()) {
+          const dataUrl = await generateFluxImageWithHf({
+            hfToken: config.hfToken,
+            prompt: fullPhotoPrompt,
+            width: dims.width,
+            height: dims.height,
+          });
+          recordCompletedUsage(guard);
+          res.json({
+            kind: 'raster',
+            dataUrl,
+            width: dims.width,
+            height: dims.height,
+            aspectRatio: dims.label,
+          });
+          return;
+        }
+
+        if (config.openrouterKey?.trim()) {
+          try {
+            const dataUrl = await generateImageWithOpenRouter({
+              openrouterKey: config.openrouterKey,
+              appUrl: config.appUrl,
+              prompt: fullPhotoPrompt,
+              aspectRatio: dims.label,
+            });
+            recordCompletedUsage(guard);
+            res.json({
+              kind: 'raster',
+              dataUrl,
+              width: dims.width,
+              height: dims.height,
+              aspectRatio: dims.label,
+            });
+            return;
+          } catch (orErr) {
+            if (!fallbackToGraphic) {
+              const errMsg = orErr instanceof Error ? orErr.message : String(orErr);
+              res.status(422).json({
+                error: `OpenRouter diffusion could not render a raster photo (${errMsg.slice(0, 160)}). OpenRouter image models require paid credits on your OpenRouter account, or add a free HF_TOKEN—or switch to "AI Graphic · PNG/SVG" which works right away at $0.`,
+              });
+              return;
+            }
+          }
+        } else if (!fallbackToGraphic) {
+          res.status(422).json({
+            error:
+              'Photorealistic diffusion images need either an OPENROUTER_API_KEY (with image credits) or a free HF_TOKEN. Switch to "AI Graphic · PNG/SVG" mode to generate downloadable images immediately at $0.',
+          });
+          return;
+        }
+      }
+
+      const systemInstruction = buildPersonalizedSystemInstruction(
+        `You are an elite vector graphic designer and brand illustrator inside BRIVS AI. Output ONLY valid, self-contained SVG markup (<svg ...>...</svg>) with zero markdown commentary.`,
+        personalization
+      );
+
+      const svgPrompt = `Design a high-craft, multi-layered vector artwork in pure SVG.
+Subject: ${cleanPrompt.slice(0, 1200)}
+Style: ${style?.trim().slice(0, 120) || 'Modern studio graphic'}
+Color Palette: ${palette?.trim().slice(0, 120) || 'Deep slate, electric blue, crisp white, warm gold highlights'}
+Canvas viewBox: "0 0 ${dims.width} ${dims.height}" (aspect ratio ${dims.label})
+
+Strict design rules:
+- Output ONLY the raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.width} ${dims.height}">...</svg> code (no markdown fences, no commentary).
+- Keep the artwork concise and clean (around 15 to 40 layered <defs>, <linearGradient>/<radialGradient>, <rect>, <circle>, <polygon>, and <path> elements) so </svg> completes cleanly.
+- Fill the entire canvas cleanly with a styled background <rect width="${dims.width}" height="${dims.height}" .../>.
+- Do NOT include <script>, <foreignObject>, external image links, or inline event handlers.`;
+
+      const requestSvg = async (promptText: string) =>
+        runTextWithFallback({
+          geminiRun: async (ai) => {
+            const interaction = await ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              input: promptText,
+              system_instruction: systemInstruction,
+              store: false,
+            });
+            return interaction.output_text || '';
+          },
+          fallbackMessages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: promptText },
+          ],
+        });
+
+      const rawSvg = await requestSvg(svgPrompt);
+      let sanitized: { svg: string; width: number; height: number };
+      try {
+        sanitized = sanitizeSvgOutput(rawSvg, dims.width, dims.height);
+      } catch {
+        const retryPrompt = `Return ONLY valid XML starting directly with <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.width} ${dims.height}"> and ending with </svg>. Draw a clean, stylish illustration with gradients and bold shapes for: ${cleanPrompt.slice(0, 400)}. Max 25 elements, zero prose.`;
+        const retrySvg = await requestSvg(retryPrompt);
+        sanitized = sanitizeSvgOutput(retrySvg, dims.width, dims.height);
+      }
+
+      recordCompletedUsage(guard);
+      res.json({
+        kind: 'svg',
+        svg: sanitized.svg,
+        width: sanitized.width,
+        height: sanitized.height,
+        aspectRatio: dims.label,
+      });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 11. Trading & Markets — Chart Screenshot Vision Analysis
+  app.post('/api/ai/analyze-chart-image', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { imageBase64, mimeType, symbol, timeframe, question } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        symbol?: string;
+        timeframe?: string;
+        question?: string;
+      };
+
+      if (!imageBase64 || !mimeType || !mimeType.startsWith('image/')) {
+        res.status(400).json({ error: 'Upload or paste a chart screenshot image first.' });
+        return;
+      }
+
+      const promptText = `Analyze this trading chart screenshot for educational market structure study.
+Symbol: ${symbol?.trim().slice(0, 30) || 'From chart'}
+Timeframe: ${timeframe?.trim().slice(0, 30) || 'From chart'}
+Trader Question: ${question?.trim().slice(0, 800) || 'Identify trend structure, visible support/resistance zones, momentum clues, and balanced Bull vs Bear invalidation levels.'}
+
+Boundaries: Educational technical analysis only. Do NOT issue financial advice, buy/sell commands, or guaranteed outcomes.`;
+
+      const analysis = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: [
+              { type: 'image', mime_type: mimeType, data: imageBase64 },
+              { type: 'text', text: promptText },
+            ],
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: promptText },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+            ],
+          },
+        ],
+        visionImage: { mimeType, base64Data: imageBase64 },
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ analysis });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 12. Trading & Markets — AI Backtest Strategy Critique
+  app.post('/api/ai/backtest-review', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { strategyName, symbol, stats, recentTrades } = req.body as {
+        strategyName?: string;
+        symbol?: string;
+        stats?: Record<string, unknown>;
+        recentTrades?: Array<Record<string, unknown>>;
+      };
+
+      if (!stats) {
+        res.status(400).json({ error: 'Run a strategy simulation before requesting an AI critique.' });
+        return;
+      }
+
+      const prompt = `Critique this simulated historical backtest for educational strategy research (not live trading advice).
+Strategy: ${strategyName || 'Rule-based test'}
+Dataset: ${symbol || 'Historical CSV'}
+
+Backtest Metrics:
+${JSON.stringify(stats, null, 2).slice(0, 4000)}
+
+Sample Simulated Trades:
+${JSON.stringify((recentTrades || []).slice(0, 20), null, 2).slice(0, 8000)}
+
+Provide:
+1. Strengths & Edge Assessment (profit factor, win/loss payoff asymmetry)
+2. Drawdown & Overfitting Risks (sample size, regime dependency)
+3. Three concrete refinements to test next on out-of-sample data`;
+
+      const critique = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'user', content: prompt },
+        ],
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ critique });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 13. Trading & Markets — AI Multi-Ticker Watchlist Session Gameplan
+  app.post('/api/ai/watchlist-plan', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { items, marketNotes } = req.body as {
+        items?: Array<Record<string, unknown>>;
+        marketNotes?: string;
+      };
+
+      if (!Array.isArray(items) || items.length === 0) {
+        res.status(400).json({ error: 'Add at least one symbol to your watchlist first.' });
+        return;
+      }
+
+      const prompt = `Organize a disciplined Pre-Market / Session Watchlist Gameplan from the trader's own levels and bias notes. Educational planning only—do not issue buy/sell calls.
+
+Market Context Notes:
+${marketNotes?.trim().slice(0, 1200) || 'None provided'}
+
+Watchlist Items:
+${JSON.stringify(items.slice(0, 20), null, 2).slice(0, 8000)}
+
+Structure with:
+1. Priority Focus List (which tickers have clearest levels/invalidation)
+2. Key If-Then Scenarios per ticker (confirmation vs invalidation)
+3. Risk & Discipline Reminders for the session`;
+
+      const plan = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'user', content: prompt },
+        ],
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ plan });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 14. Screen & Tab Copilot — Live Display Snapshot Vision Analysis
+  app.post('/api/ai/analyze-screen', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { imageBase64, mimeType, focusMode, goal } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        focusMode?: 'assist' | 'trading' | 'tasks';
+        goal?: string;
+      };
+
+      if (!imageBase64 || !mimeType || !mimeType.startsWith('image/')) {
+        res.status(400).json({ error: 'Share your screen or browser tab and capture a frame first.' });
+        return;
+      }
+
+      const modeInstruction =
+        focusMode === 'trading'
+          ? 'Focus on visible charts, price levels, indicators, timeframes, order/risk panels, and structural invalidation (educational analysis only).'
+          : focusMode === 'tasks'
+          ? 'Extract actionable tasks, open loops, deadlines, or data rows visible on screen into clear checklist steps.'
+          : 'Describe what is visible in the shared browser tab or window and give exact, plain-English next steps the user should click or do.';
+
+      const promptText = `You are BRIVS Screen Copilot observing a frame from the user's shared browser tab or desktop window.
+Mode: ${modeInstruction}
+User Goal: ${goal?.trim().slice(0, 800) || 'Inspect what is on screen and guide me on the best next steps.'}
+
+Respond strictly with valid JSON matching this shape:
+{
+  "summary": "1-2 sentence overview of what is currently on screen",
+  "observations": ["bullet 1", "bullet 2", "bullet 3"],
+  "nextActions": ["exact step 1", "exact step 2", "exact step 3"],
+  "workflowTitle": "short title if turned into a workflow",
+  "workflowSteps": ["actionable checklist step 1", "actionable checklist step 2"]
+}`;
+
+      const rawText = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: [
+              { type: 'image', mime_type: mimeType, data: imageBase64 },
+              { type: 'text', text: promptText },
+            ],
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  summary: { type: 'string' },
+                  observations: { type: 'array', items: { type: 'string' } },
+                  nextActions: { type: 'array', items: { type: 'string' } },
+                  workflowTitle: { type: 'string' },
+                  workflowSteps: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['summary', 'observations', 'nextActions', 'workflowTitle', 'workflowSteps'],
+              },
+            },
+          });
+          return interaction.output_text || '{}';
+        },
+        fallbackMessages: [
+          { role: 'system', content: `${BRIVS_SYSTEM_INSTRUCTION}\nReturn valid JSON only.` },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: promptText },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+            ],
+          },
+        ],
+        jsonMode: true,
+        visionImage: { mimeType, base64Data: imageBase64 },
+      });
+
+      const parsed = extractJsonObject(rawText);
+      recordCompletedUsage(guard);
+      res.json(parsed);
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 15. Notes & Specialist Colleague Assist (Summarize, Action Items, Polish, Critique)
+  app.post('/api/ai/workspace-assist', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { role, title, content, personalization } = req.body as {
+        role?: 'summarizer' | 'actions' | 'editor' | 'critic';
+        title?: string;
+        content?: string;
+        personalization?: PersonalizationConfig;
+      };
+
+      if (!content || !content.trim()) {
+        res.status(400).json({ error: 'Write some note content first.' });
+        return;
+      }
+
+      const roleInstructions: Record<string, string> = {
+        summarizer: 'Act as the Summarizer colleague: produce a sharp executive summary and 3-5 key takeaways.',
+        actions: 'Act as the Planner colleague: extract concrete, ordered next action items ready to turn into a workflow.',
+        editor: 'Act as the Editor colleague: rewrite and elevate this note into crisp, structured, client-ready prose.',
+        critic: 'Act as the Critic colleague: point out blind spots, assumptions, risks, and 3 questions to resolve next.',
+      };
+
+      const systemInstruction = buildPersonalizedSystemInstruction(
+        BRIVS_SYSTEM_INSTRUCTION,
+        personalization
+      );
+      const prompt = `${roleInstructions[role || 'summarizer'] || roleInstructions.summarizer}
+
+Note Title: ${title?.trim().slice(0, 200) || 'Untitled Note'}
+Note Content:
+${content.trim().slice(0, 14000)}
+
+Respond strictly with valid JSON matching this shape:
+{
+  "result": "markdown formatted output",
+  "steps": ["optional short action item 1", "optional short action item 2"]
+}`;
+
+      const rawText = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  result: { type: 'string' },
+                  steps: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['result', 'steps'],
+              },
+            },
+          });
+          return interaction.output_text || '{}';
+        },
+        fallbackMessages: [
+          { role: 'system', content: `${systemInstruction}\nReturn valid JSON only.` },
+          { role: 'user', content: prompt },
+        ],
+        jsonMode: true,
+      });
+
+      const parsed = extractJsonObject<{ result?: string; steps?: string[] }>(rawText);
+      recordCompletedUsage(guard);
+      res.json({
+        result: parsed.result || '',
+        steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+      });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 16. AI Email & Outreach Studio
+  app.post('/api/ai/draft-email', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const {
+        mode,
+        recipientName,
+        recipientContext,
+        goal,
+        tone,
+        currentSubject,
+        currentBody,
+        personalization,
+      } = req.body as {
+        mode?: 'draft' | 'shorter' | 'warmer' | 'followup';
+        recipientName?: string;
+        recipientContext?: string;
+        goal?: string;
+        tone?: string;
+        currentSubject?: string;
+        currentBody?: string;
+        personalization?: PersonalizationConfig;
+      };
+
+      const promptGoal = goal?.trim() || currentBody?.trim();
+      if (!promptGoal) {
+        res.status(400).json({ error: 'Describe the email goal or write a draft to refine.' });
+        return;
+      }
+
+      const systemInstruction = buildPersonalizedSystemInstruction(
+        BRIVS_SYSTEM_INSTRUCTION,
+        personalization
+      );
+
+      const modeDirective =
+        mode === 'shorter'
+          ? 'Rewrite the existing email draft to be concise, punchy, and half the length while keeping all value.'
+          : mode === 'warmer'
+          ? 'Rewrite the existing email draft with a warmer, more personable, human-first tone.'
+          : mode === 'followup'
+          ? 'Write a polite, high-converting follow-up email plus a short 2nd touch (Day 5) option in the followUpNote field.'
+          : 'Write a clear, natural, persuasive email tailored to the recipient and goal.';
+
+      const prompt = `${modeDirective}
+Recipient Name: ${recipientName?.trim().slice(0, 120) || 'Client / Contact'}
+Recipient / Business Context: ${recipientContext?.trim().slice(0, 600) || 'General business contact'}
+Email Goal: ${goal?.trim().slice(0, 1200) || 'Refine existing draft'}
+Preferred Tone: ${tone?.trim().slice(0, 120) || 'Warm, clear, professional'}
+${currentSubject ? `Current Subject: ${currentSubject.slice(0, 200)}` : ''}
+${currentBody ? `Current Draft:\n${currentBody.slice(0, 4000)}` : ''}
+
+Respond strictly with valid JSON matching this shape:
+{
+  "subject": "primary recommended subject line",
+  "altSubjects": ["alternative subject 1", "alternative subject 2"],
+  "body": "clean email body ready to send with greeting and sign-off",
+  "followUpTip": "optional 1-2 sentence follow-up suggestion"
+}`;
+
+      const rawText = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  subject: { type: 'string' },
+                  altSubjects: { type: 'array', items: { type: 'string' } },
+                  body: { type: 'string' },
+                  followUpTip: { type: 'string' },
+                },
+                required: ['subject', 'altSubjects', 'body', 'followUpTip'],
+              },
+            },
+          });
+          return interaction.output_text || '{}';
+        },
+        fallbackMessages: [
+          { role: 'system', content: `${systemInstruction}\nReturn valid JSON only.` },
+          { role: 'user', content: prompt },
+        ],
+        jsonMode: true,
+      });
+
+      const parsed = extractJsonObject<{
+        subject?: string;
+        altSubjects?: string[];
+        body?: string;
+        followUpTip?: string;
+      }>(rawText);
+      recordCompletedUsage(guard);
+      res.json({
+        subject: parsed.subject || 'Following up',
+        altSubjects: Array.isArray(parsed.altSubjects) ? parsed.altSubjects : [],
+        body: parsed.body || '',
+        followUpTip: parsed.followUpTip || '',
+      });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 17. Executive Daily Brief (Synthesizes Notes, Workflows, Clients & Trades)
+  app.post('/api/ai/daily-brief', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { notes, workflows, clients, journalSummary, personalization } = req.body as {
+        notes?: Array<{ title?: string; category?: string; snippet?: string }>;
+        workflows?: Array<{ title?: string; pendingSteps?: string[] }>;
+        clients?: Array<{ name?: string; stage?: string; nextFollowUp?: string }>;
+        journalSummary?: Record<string, unknown>;
+        personalization?: PersonalizationConfig;
+      };
+
+      const systemInstruction = buildPersonalizedSystemInstruction(
+        BRIVS_SYSTEM_INSTRUCTION,
+        personalization
+      );
+
+      const prompt = `Prepare an executive Daily Brief (like an AI Chief of Staff / Foundable brief) based on the user's live workspace snapshot.
+
+Notes (${Array.isArray(notes) ? notes.length : 0}):
+${JSON.stringify((notes || []).slice(0, 10), null, 2).slice(0, 3000)}
+
+Active Workflows (${Array.isArray(workflows) ? workflows.length : 0}):
+${JSON.stringify((workflows || []).slice(0, 8), null, 2).slice(0, 3000)}
+
+Clients & Leads (${Array.isArray(clients) ? clients.length : 0}):
+${JSON.stringify((clients || []).slice(0, 12), null, 2).slice(0, 3000)}
+
+Trading Journal Snapshot:
+${JSON.stringify(journalSummary || {}, null, 2).slice(0, 1500)}
+
+Respond strictly with valid JSON matching this shape:
+{
+  "headline": "concise 1-sentence brief focus",
+  "briefMarkdown": "structured markdown brief with Priorities, Client Outreach, and Execution Focus",
+  "topPriorities": ["priority 1", "priority 2", "priority 3"]
+}`;
+
+      const rawText = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  headline: { type: 'string' },
+                  briefMarkdown: { type: 'string' },
+                  topPriorities: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['headline', 'briefMarkdown', 'topPriorities'],
+              },
+            },
+          });
+          return interaction.output_text || '{}';
+        },
+        fallbackMessages: [
+          { role: 'system', content: `${systemInstruction}\nReturn valid JSON only.` },
+          { role: 'user', content: prompt },
+        ],
+        jsonMode: true,
+      });
+
+      const parsed = extractJsonObject<{
+        headline?: string;
+        briefMarkdown?: string;
+        topPriorities?: string[];
+      }>(rawText);
+      recordCompletedUsage(guard);
+      res.json({
+        headline: parsed.headline || 'Daily Workspace Brief',
+        briefMarkdown: parsed.briefMarkdown || '',
+        topPriorities: Array.isArray(parsed.topPriorities) ? parsed.topPriorities : [],
+      });
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });

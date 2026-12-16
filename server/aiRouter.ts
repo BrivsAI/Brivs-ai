@@ -4,6 +4,7 @@ export interface ProviderConfig {
   geminiKey?: string;
   groqKey?: string;
   openrouterKey?: string;
+  hfToken?: string;
   appUrl?: string;
 }
 
@@ -66,7 +67,19 @@ export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions
 
 export const GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
 export const GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
-export const OPENROUTER_FREE_MODEL = 'openrouter/free';
+export const OPENROUTER_FREE_MODEL = 'google/gemma-4-26b-a4b-it:free';
+export const OPENROUTER_FREE_VISION_MODEL = 'google/gemma-4-26b-a4b-it:free';
+export const OPENROUTER_FREE_FALLBACK_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+];
+export const OPENROUTER_FREE_VISION_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+];
 
 export function getAvailableProviders(config: ProviderConfig): AiProviderName[] {
   const providers: AiProviderName[] = [];
@@ -216,7 +229,7 @@ function buildOpenAiHeaders(
   return headers;
 }
 
-export async function callOpenAiCompatibleText(params: {
+async function fetchOpenAiCompletionOnce(params: {
   provider: 'groq' | 'openrouter';
   apiKey: string;
   appUrl?: string;
@@ -229,6 +242,7 @@ export async function callOpenAiCompatibleText(params: {
     model: params.model,
     messages: params.messages,
     temperature: 0.6,
+    max_tokens: 6144,
   };
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
@@ -255,7 +269,38 @@ export async function callOpenAiCompatibleText(params: {
   return content;
 }
 
-export async function streamOpenAiCompatibleChat(params: {
+export async function callOpenAiCompatibleText(params: {
+  provider: 'groq' | 'openrouter';
+  apiKey: string;
+  appUrl?: string;
+  model: string;
+  messages: OpenAiMessage[];
+  jsonMode?: boolean;
+  isVision?: boolean;
+}): Promise<string> {
+  if (params.provider === 'groq') {
+    return fetchOpenAiCompletionOnce(params);
+  }
+
+  const candidateModels = params.isVision
+    ? OPENROUTER_FREE_VISION_MODELS
+    : Array.from(new Set([params.model, ...OPENROUTER_FREE_FALLBACK_MODELS]));
+
+  let lastErr: unknown;
+  for (const model of candidateModels) {
+    try {
+      return await fetchOpenAiCompletionOnce({
+        ...params,
+        model,
+      });
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error('OPENROUTER could not complete this request.');
+}
+
+async function streamOpenAiOnce(params: {
   provider: 'groq' | 'openrouter';
   apiKey: string;
   appUrl?: string;
@@ -271,6 +316,7 @@ export async function streamOpenAiCompatibleChat(params: {
       model: params.model,
       messages: params.messages,
       temperature: 0.6,
+      max_tokens: 6144,
       stream: true,
     }),
   });
@@ -287,6 +333,7 @@ export async function streamOpenAiCompatibleChat(params: {
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let emittedAny = false;
 
   while (true) {
     const { value, done } = await reader.read();
@@ -299,11 +346,232 @@ export async function streamOpenAiCompatibleChat(params: {
     for (const line of lines) {
       const parsed = parseOpenAiSseLine(line);
       if (parsed?.delta) {
+        emittedAny = true;
         params.onDelta(parsed.delta);
       }
       if (parsed?.done) {
+        if (!emittedAny) {
+          throw new Error(`${params.provider.toUpperCase()} stream completed without text.`);
+        }
         return;
       }
     }
   }
+
+  if (!emittedAny) {
+    throw new Error(`${params.provider.toUpperCase()} stream returned no text.`);
+  }
 }
+
+export async function streamOpenAiCompatibleChat(params: {
+  provider: 'groq' | 'openrouter';
+  apiKey: string;
+  appUrl?: string;
+  model: string;
+  messages: OpenAiMessage[];
+  onDelta: (delta: string) => void;
+  isVision?: boolean;
+}): Promise<void> {
+  if (params.provider === 'groq') {
+    return streamOpenAiOnce(params);
+  }
+
+  const candidateModels = params.isVision
+    ? OPENROUTER_FREE_VISION_MODELS
+    : Array.from(new Set([params.model, ...OPENROUTER_FREE_FALLBACK_MODELS]));
+
+  let lastErr: unknown;
+  for (const model of candidateModels) {
+    let wrote = false;
+    try {
+      await streamOpenAiOnce({
+        ...params,
+        model,
+        onDelta: (d) => {
+          wrote = true;
+          params.onDelta(d);
+        },
+      });
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (wrote) throw err;
+    }
+  }
+  throw lastErr ?? new Error('OPENROUTER streaming failed.');
+}
+
+export function resolveAspectDimensions(aspectRatio?: string): {
+  width: number;
+  height: number;
+  label: string;
+} {
+  switch (aspectRatio) {
+    case '16:9':
+      return { width: 1280, height: 720, label: '16:9' };
+    case '4:3':
+      return { width: 1200, height: 900, label: '4:3' };
+    case '9:16':
+      return { width: 720, height: 1280, label: '9:16' };
+    case '1:1':
+    default:
+      return { width: 1024, height: 1024, label: '1:1' };
+  }
+}
+
+export function sanitizeSvgOutput(
+  rawText: string,
+  fallbackWidth = 1024,
+  fallbackHeight = 1024
+): { svg: string; width: number; height: number } {
+  const trimmed = rawText.trim();
+  const fenceMatch = trimmed.match(/```(?:svg|xml|html)?\s*([\s\S]*?)\s*```/i);
+  const candidate = fenceMatch
+    ? fenceMatch[1].trim()
+    : trimmed.replace(/^```(?:svg|xml|html)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+  let svg = '';
+  const svgMatch = candidate.match(/<svg[\s\S]*?<\/svg>/i);
+
+  if (svgMatch) {
+    svg = svgMatch[0];
+  } else {
+    const startIdx = candidate.search(/<svg\b/i);
+    if (startIdx === -1) {
+      throw new Error('The AI did not return a valid SVG graphic. Try simplifying your description.');
+    }
+    const partial = candidate.slice(startIdx);
+    const lastClosingBracket = partial.lastIndexOf('>');
+    if (lastClosingBracket === -1) {
+      throw new Error('The AI did not return a valid SVG graphic. Try simplifying your description.');
+    }
+    svg = `${partial.slice(0, lastClosingBracket + 1)}\n</svg>`;
+  }
+
+  // Strip dangerous tags and event/script attributes
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:href|xlink:href)\s*=\s*["']\s*(?:javascript:|data:text\/html)[^"']*["']/gi, '');
+
+  if (!/\sxmlns=/.test(svg)) {
+    svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+
+  if (!/\sviewBox=/i.test(svg)) {
+    svg = svg.replace(/<svg\b/i, `<svg viewBox="0 0 ${fallbackWidth} ${fallbackHeight}"`);
+  }
+
+  return { svg, width: fallbackWidth, height: fallbackHeight };
+}
+
+export async function generateFluxImageWithHf(params: {
+  hfToken: string;
+  prompt: string;
+  width: number;
+  height: number;
+}): Promise<string> {
+  const url = 'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell';
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.hfToken.trim()}`,
+      'Content-Type': 'application/json',
+      Accept: 'image/png',
+    },
+    body: JSON.stringify({
+      inputs: params.prompt,
+      parameters: {
+        width: Math.min(1024, Math.max(512, Math.round(params.width / 16) * 16)),
+        height: Math.min(1024, Math.max(512, Math.round(params.height / 16) * 16)),
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Hugging Face image error (${response.status}): ${errText || response.statusText}`);
+  }
+
+  const contentType = response.headers.get('content-type') || 'image/png';
+  const arrBuf = await response.arrayBuffer();
+  const base64 = Buffer.from(arrBuf).toString('base64');
+  if (!base64) {
+    throw new Error('Hugging Face returned an empty image.');
+  }
+  return `data:${contentType.split(';')[0]};base64,${base64}`;
+}
+
+export async function generateImageWithOpenRouter(params: {
+  openrouterKey: string;
+  appUrl?: string;
+  prompt: string;
+  aspectRatio?: string;
+}): Promise<string> {
+  const models = [
+    'black-forest-labs/flux-3-image-klein',
+    'bytedance-seed/seedream-5-0-flash',
+    'recraft/recraft-v4.1-flash-v2',
+  ];
+
+  let lastErr: unknown;
+
+  for (const model of models) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: buildOpenAiHeaders('openrouter', params.openrouterKey, params.appUrl),
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: params.prompt }],
+          modalities: ['image', 'text'],
+          ...(params.aspectRatio ? { image_config: { aspect_ratio: params.aspectRatio } } : {}),
+        }),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        const err = new Error(`OPENROUTER image error (${response.status}): ${errText || response.statusText}`);
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
+          throw Object.assign(err, { fatalBillingOrAuth: true });
+        }
+        throw err;
+      }
+
+      const data = (await response.json()) as {
+        choices?: Array<{
+          message?: {
+            images?: Array<{ image_url?: { url?: string } }>;
+            content?: string | Array<{ type?: string; image_url?: { url?: string } }>;
+          };
+        }>;
+      };
+
+      const msg = data.choices?.[0]?.message;
+      const directUrl = msg?.images?.[0]?.image_url?.url;
+      if (directUrl && (directUrl.startsWith('data:image/') || directUrl.startsWith('https://'))) {
+        return directUrl;
+      }
+
+      if (Array.isArray(msg?.content)) {
+        const partUrl = msg.content.find((p) => p.image_url?.url)?.image_url?.url;
+        if (partUrl && (partUrl.startsWith('data:image/') || partUrl.startsWith('https://'))) {
+          return partUrl;
+        }
+      }
+
+      throw new Error(`OpenRouter model ${model} did not return image data.`);
+    } catch (err) {
+      lastErr = err;
+      if (err && typeof err === 'object' && 'fatalBillingOrAuth' in err) {
+        break;
+      }
+    }
+  }
+
+  throw lastErr ?? new Error('OpenRouter image generation failed.');
+}
+
+

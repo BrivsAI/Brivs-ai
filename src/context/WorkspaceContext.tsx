@@ -186,6 +186,9 @@ interface WorkspaceContextValue {
   pendingMakeIdea: string | null;
   setPendingMakeIdea: (idea: string | null) => void;
   launchMakeWithIdea: (idea: string) => void;
+  pendingImagePrompt: string | null;
+  setPendingImagePrompt: (prompt: string | null) => void;
+  launchImageWithPrompt: (prompt: string) => void;
 
   personalProfile: PersonalAiProfile;
   updatePersonalProfile: (next: PersonalAiProfile) => void;
@@ -269,7 +272,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const viewParam = params.get('view') as WorkspaceView | null;
       if (
         viewParam &&
-        ['home', 'chat', 'make', 'workflows', 'trading', 'research', 'files', 'plans'].includes(viewParam)
+        ['home', 'chat', 'make', 'images', 'hub', 'workflows', 'trading', 'research', 'files', 'copilot', 'plans'].includes(viewParam)
       ) {
         return viewParam;
       }
@@ -282,6 +285,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [pendingMakeIdea, setPendingMakeIdea] = useState<string | null>(null);
+  const [pendingImagePrompt, setPendingImagePrompt] = useState<string | null>(null);
   const [personalProfile, setPersonalProfile] = useState<PersonalAiProfile>(() => loadPersonalProfile());
   const [personalizeOpen, setPersonalizeOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -912,6 +916,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setActiveView('make');
   };
 
+  const launchImageWithPrompt = (prompt: string) => {
+    setPendingImagePrompt(prompt);
+    setActiveView('images');
+  };
+
   const updatePersonalProfile = (next: PersonalAiProfile) => {
     const clean: PersonalAiProfile = {
       replyStyle: next.replyStyle,
@@ -1179,6 +1188,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         pendingMakeIdea,
         setPendingMakeIdea,
         launchMakeWithIdea,
+        pendingImagePrompt,
+        setPendingImagePrompt,
+        launchImageWithPrompt,
         personalProfile,
         updatePersonalProfile,
         personalizeOpen,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, Loader2, Trash2 } from 'lucide-react';
+import { Check, Download, Image as ImageIcon, Loader2, Trash2 } from 'lucide-react';
 import { useWorkspace, type SavedArtifactItem } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
 import { MarkdownContent } from './MarkdownContent';
@@ -32,6 +32,7 @@ export function MakeWorkspace() {
     deleteArtifact,
     saveWorkflow,
     setActiveView,
+    launchImageWithPrompt,
     incrementUsage,
     pendingMakeIdea,
     setPendingMakeIdea,
@@ -288,22 +289,36 @@ export function MakeWorkspace() {
                     Saved blueprint · {selectedSaved.createdAtLabel}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const blob = new Blob([selectedSaved.content], { type: 'text/markdown' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${selectedSaved.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'brivs-project'}.md`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      launchImageWithPrompt(
+                        `Brand visual concept for ${selectedSaved.title}: ${selectedSaved.summary}`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Create Visual</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = new Blob([selectedSaved.content], { type: 'text/markdown' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${selectedSaved.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'brivs-project'}.md`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Download</span>
+                  </button>
+                </div>
               </div>
               <MarkdownContent content={selectedSaved.content} />
             </div>
@@ -334,6 +349,18 @@ export function MakeWorkspace() {
                     >
                       {savedNotice ? <Check className="w-3.5 h-3.5 text-green-600" /> : null}
                       <span>{savedNotice ? 'Saved' : 'Save Project'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        launchImageWithPrompt(
+                          `Studio brand graphic and visual emblem for ${blueprint.title} (${blueprint.tagline}): ${blueprint.summary}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Create Visual</span>
                     </button>
                     <button
                       type="button"

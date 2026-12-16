@@ -6,6 +6,8 @@ import {
   formatProviderError,
   getAvailableProviders,
   parseOpenAiSseLine,
+  resolveAspectDimensions,
+  sanitizeSvgOutput,
   shouldFallbackFromGemini,
 } from './aiRouter.ts';
 
@@ -83,4 +85,24 @@ test('buildPersonalizedSystemInstruction safely appends style and focus goals', 
   assert.match(styled, /You are BRIVS AI\./);
   assert.match(styled, /brief, direct, and punchy/i);
   assert.match(styled, /Launching clothing brand and trading discipline/);
+});
+
+test('resolveAspectDimensions returns clean canvas sizes', () => {
+  assert.deepEqual(resolveAspectDimensions('16:9'), { width: 1280, height: 720, label: '16:9' });
+  assert.deepEqual(resolveAspectDimensions('unknown'), { width: 1024, height: 1024, label: '1:1' });
+});
+
+test('sanitizeSvgOutput extracts fenced SVG and strips dangerous tags and event handlers', () => {
+  const dirty = '```svg\n<svg onclick="alert(1)"><script>evil()</script><foreignObject>bad</foreignObject><rect width="100" height="100" onload="hack()" fill="#000"/></svg>\n```';
+  const clean = sanitizeSvgOutput(dirty, 800, 600);
+  assert.doesNotMatch(clean.svg, /<script/i);
+  assert.doesNotMatch(clean.svg, /<foreignObject/i);
+  assert.doesNotMatch(clean.svg, /onclick|onload/i);
+  assert.match(clean.svg, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(clean.svg, /viewBox="0 0 800 600"/);
+
+  const truncated = '```svg\n<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#0f172a"/><circle cx="50" cy="50"';
+  const salvaged = sanitizeSvgOutput(truncated, 100, 100);
+  assert.match(salvaged.svg, /<\/svg>$/);
+  assert.match(salvaged.svg, /<rect width="100" height="100"/);
 });

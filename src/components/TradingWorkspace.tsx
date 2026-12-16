@@ -1,5 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Loader2, Plus, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Camera,
+  Download,
+  Loader2,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
 import { formatCurrency } from '../utils/brivsHelpers';
@@ -7,36 +15,102 @@ import {
   analyzeMarketData,
   calculateJournalStats,
   calculatePaperTradePnl,
+  calculatePositionSize,
   exportTradesToCsv,
+  type BacktestStrategyId,
   type MarketAnalysisSummary,
   parseMarketCsv,
+  runStrategyBacktest,
   SAMPLE_MARKET_CSV,
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
 
-type TradingTab = 'analyzer' | 'journal';
+type TradingTab = 'analyzer' | 'backtest' | 'risk' | 'journal' | 'watchlist';
 
-function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
-  const width = 760;
-  const height = 260;
-  const padL = 56;
+interface WatchlistEntry {
+  id: string;
+  symbol: string;
+  bias: 'Bullish' | 'Bearish' | 'Neutral';
+  support: string;
+  resistance: string;
+  invalidation: string;
+  notes: string;
+}
+
+const WATCHLIST_STORAGE_KEY = 'brivs_trading_watchlist_v1';
+
+const DEFAULT_WATCHLIST: WatchlistEntry[] = [
+  {
+    id: 'wl_1',
+    symbol: 'SPY',
+    bias: 'Bullish',
+    support: '592.00',
+    resistance: '604.50',
+    invalidation: '588.50',
+    notes: 'Holding above rising 20 SMA; watching volume on breakout retest.',
+  },
+  {
+    id: 'wl_2',
+    symbol: 'NVDA',
+    bias: 'Neutral',
+    support: '136.00',
+    resistance: '144.80',
+    invalidation: '133.40',
+    notes: 'Inside consolidation box; wait for daily close outside range.',
+  },
+];
+
+function loadWatchlist(): WatchlistEntry[] {
+  try {
+    const raw = localStorage.getItem(WATCHLIST_STORAGE_KEY);
+    if (!raw) return DEFAULT_WATCHLIST;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_WATCHLIST;
+  } catch {
+    return DEFAULT_WATCHLIST;
+  }
+}
+
+function MarketSvgChart({
+  summary,
+  showSma,
+  showEma,
+  showBollinger,
+}: {
+  summary: MarketAnalysisSummary;
+  showSma: boolean;
+  showEma: boolean;
+  showBollinger: boolean;
+}) {
+  const width = 800;
+  const height = 290;
+  const padL = 58;
   const padR = 16;
-  const padT = 18;
-  const padB = 28;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const padT = 16;
+  const priceH = 190;
+  const volTop = 218;
+  const volH = 44;
 
   const series = summary.series;
-  const allPrices = series.flatMap((p) =>
-    [p.close, p.sma20, p.sma50].filter((v): v is number => v !== null)
-  );
+  const allPrices = series.flatMap((p) => {
+    const vals: Array<number | null> = [p.close];
+    if (showSma) vals.push(p.sma20, p.sma50);
+    if (showEma) vals.push(p.ema9, p.ema21);
+    if (showBollinger) vals.push(p.bbUpper, p.bbLower);
+    return vals.filter((v): v is number => v !== null);
+  });
+
   const minPrice = Math.min(...allPrices);
   const maxPrice = Math.max(...allPrices);
   const range = maxPrice - minPrice || 1;
+  const plotW = width - padL - padR;
 
   const xAt = (i: number) =>
     padL + (series.length <= 1 ? 0 : (i / (series.length - 1)) * plotW);
-  const yAt = (price: number) => padT + ((maxPrice - price) / range) * plotH;
+  const yAt = (price: number) => padT + ((maxPrice - price) / range) * priceH;
+
+  const maxVol = Math.max(...series.map((p) => p.volume), 1);
+  const barW = Math.max(2, plotW / Math.max(series.length, 1) - 1.5);
 
   const buildPath = (getter: (p: (typeof series)[number]) => number | null) => {
     let d = '';
@@ -50,8 +124,12 @@ function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
   };
 
   const closePath = buildPath((p) => p.close);
-  const sma20Path = buildPath((p) => p.sma20);
-  const sma50Path = buildPath((p) => p.sma50);
+  const sma20Path = showSma ? buildPath((p) => p.sma20) : '';
+  const sma50Path = showSma ? buildPath((p) => p.sma50) : '';
+  const ema9Path = showEma ? buildPath((p) => p.ema9) : '';
+  const ema21Path = showEma ? buildPath((p) => p.ema21) : '';
+  const bbUpperPath = showBollinger ? buildPath((p) => p.bbUpper) : '';
+  const bbLowerPath = showBollinger ? buildPath((p) => p.bbLower) : '';
 
   const ticks = [maxPrice, minPrice + range * 0.5, minPrice];
 
@@ -61,19 +139,41 @@ function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
         <span className="font-medium text-slate-900 dark:text-slate-100">
           {summary.symbolLabel} · {summary.barCount} sessions ({summary.startDate} to {summary.endDate})
         </span>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-blue-600 inline-block" aria-hidden="true" />
             Close
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-amber-500 inline-block" aria-hidden="true" />
-            20 SMA
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-emerald-600 inline-block" aria-hidden="true" />
-            50 SMA
-          </span>
+          {showSma && (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-amber-500 inline-block" aria-hidden="true" />
+                20 SMA
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-emerald-600 inline-block" aria-hidden="true" />
+                50 SMA
+              </span>
+            </>
+          )}
+          {showEma && (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-violet-500 inline-block" aria-hidden="true" />
+                9 EMA
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-pink-500 inline-block" aria-hidden="true" />
+                21 EMA
+              </span>
+            </>
+          )}
+          {showBollinger && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-slate-400 inline-block" aria-hidden="true" />
+              BB (20,2)
+            </span>
+          )}
         </div>
       </div>
 
@@ -81,7 +181,7 @@ function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
         role="img"
-        aria-label={`Historical price chart for ${summary.symbolLabel} with 20-period and 50-period moving averages`}
+        aria-label={`Historical price chart for ${summary.symbolLabel}`}
       >
         {ticks.map((tick, idx) => {
           const y = yAt(tick);
@@ -108,15 +208,41 @@ function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
           );
         })}
 
-        {sma50Path && (
-          <path d={sma50Path} fill="none" stroke="#059669" strokeWidth="1.75" />
+        {bbUpperPath && (
+          <path d={bbUpperPath} fill="none" stroke="#94a3b8" strokeWidth="1" strokeDasharray="4 3" />
         )}
-        {sma20Path && (
-          <path d={sma20Path} fill="none" stroke="#d97706" strokeWidth="1.75" />
+        {bbLowerPath && (
+          <path d={bbLowerPath} fill="none" stroke="#94a3b8" strokeWidth="1" strokeDasharray="4 3" />
         )}
-        {closePath && (
-          <path d={closePath} fill="none" stroke="#2563eb" strokeWidth="2.25" />
-        )}
+        {sma50Path && <path d={sma50Path} fill="none" stroke="#059669" strokeWidth="1.6" />}
+        {sma20Path && <path d={sma20Path} fill="none" stroke="#d97706" strokeWidth="1.6" />}
+        {ema21Path && <path d={ema21Path} fill="none" stroke="#ec4899" strokeWidth="1.5" />}
+        {ema9Path && <path d={ema9Path} fill="none" stroke="#8b5cf6" strokeWidth="1.5" />}
+        {closePath && <path d={closePath} fill="none" stroke="#2563eb" strokeWidth="2.2" />}
+
+        {/* Volume Subplot */}
+        <line
+          x1={padL}
+          y1={volTop}
+          x2={width - padR}
+          y2={volTop}
+          stroke="currentColor"
+          className="text-slate-200 dark:text-slate-800"
+        />
+        {series.map((pt, idx) => {
+          const h = (pt.volume / maxVol) * volH;
+          const isUp = pt.close >= pt.open;
+          return (
+            <rect
+              key={idx}
+              x={xAt(idx) - barW / 2}
+              y={volTop + volH - h}
+              width={barW}
+              height={Math.max(1, h)}
+              fill={isUp ? 'rgba(22, 163, 74, 0.45)' : 'rgba(220, 38, 38, 0.45)'}
+            />
+          );
+        })}
 
         <text
           x={padL}
@@ -138,13 +264,107 @@ function MarketSvgChart({ summary }: { summary: MarketAnalysisSummary }) {
   );
 }
 
+function EquityCurveSvg({
+  points,
+  baseline = 0,
+  labelPrefix = '$',
+}: {
+  points: Array<{ label: string; value: number }>;
+  baseline?: number;
+  labelPrefix?: string;
+}) {
+  if (points.length < 2) return null;
+  const width = 640;
+  const height = 160;
+  const padL = 58;
+  const padR = 14;
+  const padT = 14;
+  const padB = 22;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const vals = points.map((p) => p.value);
+  const minVal = Math.min(...vals, baseline);
+  const maxVal = Math.max(...vals, baseline);
+  const range = maxVal - minVal || 1;
+
+  const xAt = (i: number) => padL + (i / (points.length - 1)) * plotW;
+  const yAt = (v: number) => padT + ((maxVal - v) / range) * plotH;
+
+  const path = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(pt.value).toFixed(1)}`)
+    .join(' ');
+  const isPositive = points[points.length - 1].value >= baseline;
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+      role="img"
+      aria-label="Simulated equity curve"
+    >
+      <line
+        x1={padL}
+        y1={yAt(baseline)}
+        x2={width - padR}
+        y2={yAt(baseline)}
+        stroke="currentColor"
+        className="text-slate-300 dark:text-slate-700"
+        strokeDasharray="4 3"
+      />
+      <path
+        d={path}
+        fill="none"
+        stroke={isPositive ? '#16a34a' : '#dc2626'}
+        strokeWidth="2.2"
+      />
+      <text
+        x={padL - 6}
+        y={padT + 8}
+        textAnchor="end"
+        className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+      >
+        {labelPrefix}
+        {maxVal.toFixed(0)}
+      </text>
+      <text
+        x={padL - 6}
+        y={padT + plotH}
+        textAnchor="end"
+        className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+      >
+        {labelPrefix}
+        {minVal.toFixed(0)}
+      </text>
+      <text
+        x={padL}
+        y={height - 5}
+        className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+      >
+        {points[0].label}
+      </text>
+      <text
+        x={width - padR}
+        y={height - 5}
+        textAnchor="end"
+        className="fill-slate-500 dark:fill-slate-400 text-[10px] font-mono"
+      >
+        {points[points.length - 1].label}
+      </text>
+    </svg>
+  );
+}
+
 export function TradingWorkspace() {
   const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage } = useWorkspace();
 
   const [tab, setTab] = useState<TradingTab>('analyzer');
 
-  // Analyzer state
+  // Tab 1: Analyzer + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
+  const [showSma, setShowSma] = useState(true);
+  const [showEma, setShowEma] = useState(true);
+  const [showBollinger, setShowBollinger] = useState(false);
   const [csvError, setCsvError] = useState<string | null>(null);
   const [observations, setObservations] = useState('');
   const [scenarioA, setScenarioA] = useState({
@@ -163,7 +383,37 @@ export function TradingWorkspace() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [briefSaved, setBriefSaved] = useState(false);
 
-  // Paper-Trade Journal state
+  // Chart Screenshot Vision
+  const [chartImgDataUrl, setChartImgDataUrl] = useState<string | null>(null);
+  const [chartImgMime, setChartImgMime] = useState('image/png');
+  const [chartImgBase64, setChartImgBase64] = useState<string | null>(null);
+  const [chartSymbolHint, setChartSymbolHint] = useState('');
+  const [chartTimeframeHint, setChartTimeframeHint] = useState('1D');
+  const [chartQuestion, setChartQuestion] = useState('');
+  const [chartVisionReply, setChartVisionReply] = useState('');
+  const [isAnalyzingChartImg, setIsAnalyzingChartImg] = useState(false);
+  const [chartImgError, setChartImgError] = useState<string | null>(null);
+
+  // Tab 2: Backtest Lab
+  const [btStrategy, setBtStrategy] = useState<BacktestStrategyId>('sma-cross');
+  const [btCapital, setBtCapital] = useState('10000');
+  const [btStopAtr, setBtStopAtr] = useState('1.5');
+  const [btTargetR, setBtTargetR] = useState('2.5');
+  const [btCritique, setBtCritique] = useState('');
+  const [isCritiquingBt, setIsCritiquingBt] = useState(false);
+  const [btError, setBtError] = useState<string | null>(null);
+
+  // Tab 3: Position & Risk Calculator
+  const [riskSymbol, setRiskSymbol] = useState('AAPL');
+  const [riskAccount, setRiskAccount] = useState('25000');
+  const [riskPct, setRiskPct] = useState('1');
+  const [riskDirection, setRiskDirection] = useState<'Long' | 'Short'>('Long');
+  const [riskEntry, setRiskEntry] = useState('190.00');
+  const [riskStop, setRiskStop] = useState('185.00');
+  const [riskTarget, setRiskTarget] = useState('202.00');
+  const [riskNotice, setRiskNotice] = useState<string | null>(null);
+
+  // Tab 4: Paper-Trade Journal
   const [symbol, setSymbol] = useState('');
   const [direction, setDirection] = useState<'Long' | 'Short'>('Long');
   const [entryPrice, setEntryPrice] = useState('');
@@ -173,6 +423,8 @@ export function TradingWorkspace() {
   const [notes, setNotes] = useState('');
   const [tradeDate, setTradeDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [tradeError, setTradeError] = useState<string | null>(null);
+  const [journalSearch, setJournalSearch] = useState('');
+  const [journalSideFilter, setJournalSideFilter] = useState<'All' | 'Long' | 'Short'>('All');
   const [checklist, setChecklist] = useState({
     trendChecked: true,
     invalidationDefined: true,
@@ -182,12 +434,72 @@ export function TradingWorkspace() {
   const [reviewText, setReviewText] = useState('');
   const [isReviewing, setIsReviewing] = useState(false);
 
+  // Tab 5: Watchlist & Gameplan
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() => loadWatchlist());
+  const [wlSymbol, setWlSymbol] = useState('');
+  const [wlBias, setWlBias] = useState<'Bullish' | 'Bearish' | 'Neutral'>('Bullish');
+  const [wlSupport, setWlSupport] = useState('');
+  const [wlResistance, setWlResistance] = useState('');
+  const [wlInvalidation, setWlInvalidation] = useState('');
+  const [wlNotes, setWlNotes] = useState('');
+  const [marketNotes, setMarketNotes] = useState('');
+  const [watchlistPlan, setWatchlistPlan] = useState('');
+  const [isPlanningWatchlist, setIsPlanningWatchlist] = useState(false);
+  const [watchlistError, setWatchlistError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(watchlist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [watchlist]);
+
   const journalStats = useMemo(() => calculateJournalStats(trades), [trades]);
+
+  const filteredTrades = useMemo(() => {
+    return trades.filter((t) => {
+      if (journalSideFilter !== 'All' && t.direction !== journalSideFilter) return false;
+      if (journalSearch.trim()) {
+        const q = journalSearch.trim().toLowerCase();
+        return (
+          t.symbol.toLowerCase().includes(q) ||
+          t.setup.toLowerCase().includes(q) ||
+          t.notes.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [trades, journalSearch, journalSideFilter]);
+
+  const positionResult = useMemo(
+    () =>
+      calculatePositionSize({
+        accountSize: Number.parseFloat(riskAccount),
+        riskPct: Number.parseFloat(riskPct),
+        entryPrice: Number.parseFloat(riskEntry),
+        stopLoss: Number.parseFloat(riskStop),
+        targetPrice: Number.parseFloat(riskTarget),
+        direction: riskDirection,
+      }),
+    [riskAccount, riskPct, riskEntry, riskStop, riskTarget, riskDirection]
+  );
+
+  const backtestResult = useMemo(() => {
+    if (!summary) return null;
+    return runStrategyBacktest(summary.series, {
+      strategy: btStrategy,
+      initialCapital: Math.max(100, Number.parseFloat(btCapital) || 10000),
+      stopAtrMult: Math.max(0.5, Number.parseFloat(btStopAtr) || 1.5),
+      takeProfitR: Math.max(0.5, Number.parseFloat(btTargetR) || 2.5),
+    });
+  }, [summary, btStrategy, btCapital, btStopAtr, btTargetR]);
 
   const loadSampleDataset = () => {
     setCsvError(null);
     setBriefText('');
     setBriefSaved(false);
+    setBtCritique('');
     const candles = parseMarketCsv(SAMPLE_MARKET_CSV);
     setSummary(analyzeMarketData(candles, 'Sample Dataset (65 Sessions)'));
   };
@@ -198,6 +510,7 @@ export function TradingWorkspace() {
     setCsvError(null);
     setBriefText('');
     setBriefSaved(false);
+    setBtCritique('');
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -211,6 +524,52 @@ export function TradingWorkspace() {
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleChartScreenshotUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setChartImgError(null);
+    if (!file.type.startsWith('image/')) {
+      setChartImgError('Please choose a PNG, JPG, or WebP screenshot.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      setChartImgDataUrl(dataUrl);
+      setChartImgMime(file.type || 'image/png');
+      setChartImgBase64(base64);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAnalyzeChartScreenshot = async () => {
+    if (!chartImgBase64) return;
+    setIsAnalyzingChartImg(true);
+    setChartImgError(null);
+    try {
+      const res = await authFetch('/api/ai/analyze-chart-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: chartImgBase64,
+          mimeType: chartImgMime,
+          symbol: chartSymbolHint,
+          timeframe: chartTimeframeHint,
+          question: chartQuestion,
+        }),
+      });
+      const data = (await res.json()) as { analysis?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not analyze chart screenshot.');
+      setChartVisionReply(data.analysis || '');
+      await incrementUsage('analysis');
+    } catch (err) {
+      setChartImgError(err instanceof Error ? err.message : 'Failed to analyze chart screenshot.');
+    } finally {
+      setIsAnalyzingChartImg(false);
+    }
   };
 
   const handleGenerateBrief = async () => {
@@ -227,11 +586,17 @@ export function TradingWorkspace() {
         periodChangePct: summary.periodChangePct,
         sma20: summary.sma20,
         sma50: summary.sma50,
+        ema9: summary.ema9,
+        ema21: summary.ema21,
         rsi14: summary.rsi14,
+        macd: summary.macd,
+        macdSignal: summary.macdSignal,
         atr14: summary.atr14,
         latestVolume: summary.latestVolume,
         avgVolume: summary.avgVolume,
         volumeRatio: summary.volumeRatio,
+        supportLevels: summary.supportLevels,
+        resistanceLevels: summary.resistanceLevels,
         trendContext: summary.trendContext,
       };
       const res = await authFetch('/api/ai/analyze-market', {
@@ -250,6 +615,38 @@ export function TradingWorkspace() {
     }
   };
 
+  const handleCritiqueBacktest = async () => {
+    if (!backtestResult || !summary) return;
+    setIsCritiquingBt(true);
+    setBtError(null);
+    try {
+      const res = await authFetch('/api/ai/backtest-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          strategyName: backtestResult.strategyName,
+          symbol: summary.symbolLabel,
+          stats: {
+            totalReturnPct: backtestResult.totalReturnPct,
+            maxDrawdownPct: backtestResult.maxDrawdownPct,
+            winRatePct: backtestResult.winRatePct,
+            profitFactor: backtestResult.profitFactor,
+            tradeCount: backtestResult.tradeCount,
+          },
+          recentTrades: backtestResult.trades,
+        }),
+      });
+      const data = (await res.json()) as { critique?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not review backtest.');
+      setBtCritique(data.critique || '');
+      await incrementUsage('analysis');
+    } catch (err) {
+      setBtError(err instanceof Error ? err.message : 'Unable to review backtest.');
+    } finally {
+      setIsCritiquingBt(false);
+    }
+  };
+
   const handleDownloadReport = () => {
     if (!summary) return;
     const lines = [
@@ -261,24 +658,11 @@ export function TradingWorkspace() {
       `- Period Change: ${summary.periodChangePct >= 0 ? '+' : ''}${summary.periodChangePct}%`,
       `- 20-Period SMA: ${summary.sma20 !== null ? `$${summary.sma20.toFixed(2)}` : 'N/A'}`,
       `- 50-Period SMA: ${summary.sma50 !== null ? `$${summary.sma50.toFixed(2)}` : 'N/A'}`,
+      `- 9 / 21 EMA: ${summary.ema9 !== null ? `$${summary.ema9.toFixed(2)}` : 'N/A'} / ${summary.ema21 !== null ? `$${summary.ema21.toFixed(2)}` : 'N/A'}`,
       `- RSI (14): ${summary.rsi14 !== null ? summary.rsi14.toFixed(2) : 'N/A'}`,
       `- ATR (14): ${summary.atr14 !== null ? `$${summary.atr14.toFixed(2)}` : 'N/A'}`,
       `- Volume Ratio (Latest / Avg): ${summary.volumeRatio}x`,
       `- Structure: ${summary.trendContext}`,
-      '',
-      '## Scenario Comparison',
-      `### Scenario A: ${scenarioA.title}`,
-      `- Supporting: ${scenarioA.supporting}`,
-      `- Contradicting: ${scenarioA.contradicting}`,
-      `- Missing info: ${scenarioA.missing}`,
-      '',
-      `### Scenario B: ${scenarioB.title}`,
-      `- Supporting: ${scenarioB.supporting}`,
-      `- Contradicting: ${scenarioB.contradicting}`,
-      `- Missing info: ${scenarioB.missing}`,
-      '',
-      '## User Observations',
-      observations || 'None recorded.',
       '',
       briefText ? `## AI Research Brief\n${briefText}` : '',
     ];
@@ -300,6 +684,38 @@ export function TradingWorkspace() {
       content: briefText || summary.trendContext,
     });
     setBriefSaved(true);
+  };
+
+  const handleLogRiskToJournal = async () => {
+    if (!positionResult.valid) return;
+    const cleanSym = riskSymbol.trim().toUpperCase() || 'SYMBOL';
+    setSymbol(cleanSym);
+    setDirection(riskDirection);
+    setEntryPrice(riskEntry);
+    setExitPrice(riskTarget);
+    setQuantity(String(Math.max(1, Math.round(positionResult.shares))));
+    setSetup(`Planned ${positionResult.riskRewardRatio}R setup`);
+    setNotes(
+      `Risk ${riskPct}% ($${positionResult.riskDollars}) with stop at $${riskStop}.`
+    );
+    setTab('journal');
+  };
+
+  const handleSendRiskToWatchlist = () => {
+    const cleanSym = riskSymbol.trim().toUpperCase();
+    if (!cleanSym) return;
+    const entry: WatchlistEntry = {
+      id: `wl_${Date.now()}`,
+      symbol: cleanSym,
+      bias: riskDirection === 'Long' ? 'Bullish' : 'Bearish',
+      support: riskDirection === 'Long' ? riskStop : riskTarget,
+      resistance: riskDirection === 'Long' ? riskTarget : riskStop,
+      invalidation: riskStop,
+      notes: `Sized for ${positionResult.shares} units (${positionResult.riskRewardRatio}R target).`,
+    };
+    setWatchlist((prev) => [entry, ...prev.filter((w) => w.symbol !== cleanSym)]);
+    setRiskNotice(`Added ${cleanSym} to Watchlist & Plan.`);
+    setTimeout(() => setRiskNotice(null), 2500);
   };
 
   const handleAddTrade = async (e: React.FormEvent) => {
@@ -378,66 +794,109 @@ export function TradingWorkspace() {
     }
   };
 
+  const handleAddWatchlistItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sym = wlSymbol.trim().toUpperCase();
+    if (!sym) return;
+    setWatchlist((prev) => [
+      {
+        id: `wl_${Date.now()}`,
+        symbol: sym,
+        bias: wlBias,
+        support: wlSupport.trim() || '—',
+        resistance: wlResistance.trim() || '—',
+        invalidation: wlInvalidation.trim() || '—',
+        notes: wlNotes.trim(),
+      },
+      ...prev,
+    ]);
+    setWlSymbol('');
+    setWlSupport('');
+    setWlResistance('');
+    setWlInvalidation('');
+    setWlNotes('');
+  };
+
+  const handleGenerateWatchlistPlan = async () => {
+    setIsPlanningWatchlist(true);
+    setWatchlistError(null);
+    try {
+      const res = await authFetch('/api/ai/watchlist-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: watchlist, marketNotes }),
+      });
+      const data = (await res.json()) as { plan?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not generate session gameplan.');
+      setWatchlistPlan(data.plan || '');
+      await incrementUsage('analysis');
+    } catch (err) {
+      setWatchlistError(err instanceof Error ? err.message : 'Unable to build watchlist gameplan.');
+    } finally {
+      setIsPlanningWatchlist(false);
+    }
+  };
+
+  const TABS: Array<{ id: TradingTab; label: string }> = [
+    { id: 'analyzer', label: 'Chart & Technicals' },
+    { id: 'backtest', label: 'Backtest Lab' },
+    { id: 'risk', label: 'Position & Risk' },
+    { id: 'journal', label: 'Paper Journal' },
+    { id: 'watchlist', label: 'Watchlist & Plan' },
+  ];
+
   return (
-    <div className="max-w-5xl mx-auto px-6 py-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
             Trading & Markets
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Analyze supplied historical CSV data and practice discipline with your paper-trade journal. Educational research only—no live brokerage links or signals.
+            Technical analysis, chart screenshot AI reading, strategy backtesting, risk sizing, and trade journaling. Educational research only.
           </p>
         </div>
 
-        {/* Segmented Sub-Tab Switch */}
-        <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0 self-start">
-          <button
-            type="button"
-            onClick={() => setTab('analyzer')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-              tab === 'analyzer'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Historical Data Analyzer
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('journal')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-              tab === 'journal'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Paper-Trade Journal
-          </button>
+        {/* 5-Tab Segmented Workspace Switch */}
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full shrink-0 self-start">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                tab === t.id
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {tab === 'analyzer' ? (
+      {/* TAB 1: CHART & TECHNICALS + VISION SCREENSHOT READER */}
+      {tab === 'analyzer' && (
         <div className="space-y-6">
-          {/* Upload / Load Sample Bar */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Historical OHLCV CSV Data
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Import a CSV exported from TradingView or any charting tool, or test immediately with our sample dataset.
+                Import a CSV exported from TradingView or Yahoo Finance, or test immediately with our sample dataset.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={loadSampleDataset}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap"
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 Load Sample Dataset
               </button>
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0">
                 <Upload className="w-4 h-4" aria-hidden="true" />
                 <span>Import CSV</span>
                 <input
@@ -456,29 +915,19 @@ export function TradingWorkspace() {
             </div>
           )}
 
-          {!summary ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                No market dataset loaded yet
-              </h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Click Load Sample Dataset above to compute moving averages (20 & 50 SMA), RSI, ATR, volume ratios, and view the chart.
-              </p>
-            </div>
-          ) : (
+          {summary && (
             <>
-              {/* Technical KPIs */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
                   <p className="text-xs text-slate-500 dark:text-slate-400">Latest Close</p>
-                  <p className="text-lg font-semibold font-mono text-slate-900 dark:text-slate-100 mt-1">
+                  <p className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                     ${summary.latestClose.toFixed(2)}
                   </p>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
                   <p className="text-xs text-slate-500 dark:text-slate-400">Period Change</p>
                   <p
-                    className={`text-lg font-semibold font-mono mt-1 ${
+                    className={`text-lg font-semibold font-mono tabular-nums mt-1 ${
                       summary.periodChangePct >= 0
                         ? 'text-green-600 dark:text-green-400'
                         : 'text-red-600 dark:text-red-400'
@@ -489,43 +938,88 @@ export function TradingWorkspace() {
                   </p>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">20-Period SMA</p>
-                  <p className="text-lg font-semibold font-mono text-slate-900 dark:text-slate-100 mt-1">
-                    {summary.sma20 !== null ? `$${summary.sma20.toFixed(2)}` : '—'}
+                  <p className="text-xs text-slate-500 dark:text-slate-400">20 / 50 SMA</p>
+                  <p className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                    {summary.sma20 !== null ? `$${summary.sma20.toFixed(1)}` : '—'} /{' '}
+                    {summary.sma50 !== null ? `$${summary.sma50.toFixed(1)}` : '—'}
                   </p>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">50-Period SMA</p>
-                  <p className="text-lg font-semibold font-mono text-slate-900 dark:text-slate-100 mt-1">
-                    {summary.sma50 !== null ? `$${summary.sma50.toFixed(2)}` : '—'}
+                  <p className="text-xs text-slate-500 dark:text-slate-400">9 / 21 EMA</p>
+                  <p className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                    {summary.ema9 !== null ? `$${summary.ema9.toFixed(1)}` : '—'} /{' '}
+                    {summary.ema21 !== null ? `$${summary.ema21.toFixed(1)}` : '—'}
                   </p>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
                   <p className="text-xs text-slate-500 dark:text-slate-400">RSI (14)</p>
-                  <p className="text-lg font-semibold font-mono text-slate-900 dark:text-slate-100 mt-1">
+                  <p className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                     {summary.rsi14 !== null ? summary.rsi14.toFixed(1) : '—'}
                   </p>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">ATR (14)</p>
-                  <p className="text-lg font-semibold font-mono text-slate-900 dark:text-slate-100 mt-1 whitespace-nowrap">
-                    {summary.atr14 !== null ? `$${summary.atr14.toFixed(2)}` : '—'}
+                  <p className="text-xs text-slate-500 dark:text-slate-400">MACD / Sig</p>
+                  <p className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                    {summary.macd !== null ? summary.macd.toFixed(2) : '—'} /{' '}
+                    {summary.macdSignal !== null ? summary.macdSignal.toFixed(2) : '—'}
                   </p>
-                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
-                    Vol {summary.volumeRatio}x avg
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">ATR (14) · Vol</p>
+                  <p className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 whitespace-nowrap">
+                    {summary.atr14 !== null ? `$${summary.atr14.toFixed(2)}` : '—'} · {summary.volumeRatio}x
                   </p>
                 </div>
               </div>
 
-              {/* Price Chart */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-                <MarketSvgChart summary={summary} />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={showSma}
+                        onChange={(e) => setShowSma(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>20/50 SMA</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={showEma}
+                        onChange={(e) => setShowEma(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>9/21 EMA</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={showBollinger}
+                        onChange={(e) => setShowBollinger(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Bollinger Bands</span>
+                    </label>
+                  </div>
+                  <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Support: {summary.supportLevels.length ? summary.supportLevels.map((v) => `$${v}`).join(', ') : '—'} · Resistance:{' '}
+                    {summary.resistanceLevels.length ? summary.resistanceLevels.map((v) => `$${v}`).join(', ') : '—'}
+                  </div>
+                </div>
+
+                <MarketSvgChart
+                  summary={summary}
+                  showSma={showSma}
+                  showEma={showEma}
+                  showBollinger={showBollinger}
+                />
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Structure: <span className="font-medium text-slate-700 dark:text-slate-300">{summary.trendContext}</span> · Range ${summary.lowRange.toFixed(2)} – ${summary.highRange.toFixed(2)}
                 </p>
               </div>
 
-              {/* Scenario Comparison */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -598,7 +1092,6 @@ export function TradingWorkspace() {
                 </div>
               </div>
 
-              {/* Observations & AI Brief */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
                 <label className="block space-y-1.5">
                   <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -618,7 +1111,7 @@ export function TradingWorkspace() {
                     type="button"
                     disabled={isAnalyzing}
                     onClick={() => void handleGenerateBrief()}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
                   >
                     {isAnalyzing && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
                     <span>{isAnalyzing ? 'Generating Brief...' : 'Generate AI Research Brief'}</span>
@@ -626,7 +1119,7 @@ export function TradingWorkspace() {
                   <button
                     type="button"
                     onClick={handleDownloadReport}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
                     <span>Download Research Report</span>
@@ -635,7 +1128,7 @@ export function TradingWorkspace() {
                     <button
                       type="button"
                       onClick={() => void handleSaveReport()}
-                      className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                     >
                       {briefSaved ? 'Saved to Workspace' : 'Save Report'}
                     </button>
@@ -650,28 +1143,489 @@ export function TradingWorkspace() {
               </div>
             </>
           )}
+
+          {/* Chart Screenshot Vision Reader (Works with Groq Vision / Gemini) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  AI Chart Screenshot Reader
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Upload any chart screenshot from TradingView, Webull, or ThinkOrSwim for AI structure and key-level analysis.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0">
+                <Camera className="w-4 h-4" aria-hidden="true" />
+                <span>Upload Chart Image</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleChartScreenshotUpload}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            {chartImgDataUrl && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pt-2">
+                <div className="lg:col-span-5">
+                  <img
+                    src={chartImgDataUrl}
+                    alt="Uploaded chart screenshot"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-64 object-contain rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+                  />
+                </div>
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={chartSymbolHint}
+                      onChange={(e) => setChartSymbolHint(e.target.value)}
+                      placeholder="Symbol (e.g. SPY, BTCUSD)"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={chartTimeframeHint}
+                      onChange={(e) => setChartTimeframeHint(e.target.value)}
+                      placeholder="Timeframe (e.g. 15m, 4H, 1D)"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={chartQuestion}
+                    onChange={(e) => setChartQuestion(e.target.value)}
+                    placeholder="Ask about trend, levels, liquidity sweeps, or invalidation..."
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={isAnalyzingChartImg}
+                    onClick={() => void handleAnalyzeChartScreenshot()}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isAnalyzingChartImg && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                    <span>{isAnalyzingChartImg ? 'Reading Chart...' : 'Analyze Chart Screenshot'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {chartImgError && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                {chartImgError}
+              </p>
+            )}
+
+            {chartVisionReply && (
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                <MarkdownContent content={chartVisionReply} />
+              </div>
+            )}
+          </div>
         </div>
-      ) : (
-        /* Tab 2: Paper-Trade Journal */
+      )}
+
+      {/* TAB 2: BACKTEST LAB */}
+      {tab === 'backtest' && (
         <div className="space-y-6">
-          {/* Stats Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {!summary ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Load historical market data to run a strategy simulation
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Test rule-based moving average crossovers or RSI mean reversion across your CSV dataset with ATR stops and R-multiple targets.
+              </p>
+              <button
+                type="button"
+                onClick={loadSampleDataset}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+              >
+                Load Sample 65-Session Dataset
+              </button>
+            </div>
+          ) : (
+            backtestResult && (
+              <>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+                  <label className="block text-xs lg:col-span-2">
+                    <span className="text-slate-600 dark:text-slate-400">Strategy Rule</span>
+                    <select
+                      value={btStrategy}
+                      onChange={(e) => setBtStrategy(e.target.value as BacktestStrategyId)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="sma-cross">20 / 50 SMA Trend Cross</option>
+                      <option value="ema-pullback">9 / 21 EMA Momentum Cross</option>
+                      <option value="rsi-reversion">RSI (14) Mean Reversion (&lt;32 / &gt;68)</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">Starting Capital ($)</span>
+                    <input
+                      type="number"
+                      value={btCapital}
+                      onChange={(e) => setBtCapital(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </label>
+
+                  <label className="block text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">Stop Distance (ATR ×)</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.5"
+                      value={btStopAtr}
+                      onChange={(e) => setBtStopAtr(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </label>
+
+                  <label className="block text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">Take-Profit Target (R)</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.5"
+                      value={btTargetR}
+                      onChange={(e) => setBtTargetR(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Total Return</p>
+                    <p
+                      className={`text-xl font-bold font-mono tabular-nums mt-1 ${
+                        backtestResult.totalReturnPct >= 0
+                          ? 'text-green-600 dark:text-green-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {backtestResult.totalReturnPct >= 0 ? '+' : ''}
+                      {backtestResult.totalReturnPct.toFixed(2)}%
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Ending Equity</p>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      ${backtestResult.endingEquity.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Max Drawdown</p>
+                    <p className="text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-1">
+                      -{backtestResult.maxDrawdownPct.toFixed(2)}%
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Win Rate ({backtestResult.tradeCount} trades)</p>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      {backtestResult.winRatePct}%
+                    </p>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Profit Factor</p>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      {backtestResult.profitFactor ?? '—'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Simulated Equity Curve — {backtestResult.strategyName}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Dataset: {summary.symbolLabel} · Historical simulation without slippage or commissions
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCritiquingBt}
+                      onClick={() => void handleCritiqueBacktest()}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isCritiquingBt && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{isCritiquingBt ? 'Reviewing...' : 'AI Strategy Critique'}</span>
+                    </button>
+                  </div>
+
+                  <EquityCurveSvg
+                    points={backtestResult.equityCurve.map((p) => ({ label: p.date, value: p.equity }))}
+                    baseline={Math.max(100, Number.parseFloat(btCapital) || 10000)}
+                  />
+
+                  {btError && (
+                    <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                      {btError}
+                    </p>
+                  )}
+
+                  {btCritique && (
+                    <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                      <MarkdownContent content={btCritique} />
+                    </div>
+                  )}
+                </div>
+
+                {backtestResult.trades.length > 0 && (
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Simulated Trade Executions
+                      </h3>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                          <tr>
+                            <th className="text-left font-medium px-4 py-2.5">Entry</th>
+                            <th className="text-left font-medium px-3 py-2.5">Exit</th>
+                            <th className="text-right font-medium px-3 py-2.5">Entry Price</th>
+                            <th className="text-right font-medium px-3 py-2.5">Exit Price</th>
+                            <th className="text-left font-medium px-3 py-2.5">Reason</th>
+                            <th className="text-right font-medium px-4 py-2.5">Return / P&amp;L</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {backtestResult.trades.map((tr, i) => (
+                            <tr key={i}>
+                              <td className="px-4 py-2.5 font-mono text-xs text-slate-700 dark:text-slate-300">{tr.entryDate}</td>
+                              <td className="px-3 py-2.5 font-mono text-xs text-slate-700 dark:text-slate-300">{tr.exitDate}</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">${tr.entryPrice.toFixed(2)}</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">${tr.exitPrice.toFixed(2)}</td>
+                              <td className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-400">{tr.exitReason}</td>
+                              <td
+                                className={`px-4 py-2.5 text-right font-mono tabular-nums font-medium ${
+                                  tr.pnl >= 0
+                                    ? 'text-green-600 dark:text-green-400'
+                                    : 'text-red-600 dark:text-red-400'
+                                }`}
+                              >
+                                {tr.returnPct >= 0 ? '+' : ''}
+                                {tr.returnPct.toFixed(2)}% ({formatCurrency(tr.pnl)})
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: POSITION & RISK CALCULATOR */}
+      {tab === 'risk' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Trade Sizing Inputs
+            </h2>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Symbol</span>
+                <input
+                  type="text"
+                  value={riskSymbol}
+                  onChange={(e) => setRiskSymbol(e.target.value.toUpperCase())}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Direction</span>
+                <select
+                  value={riskDirection}
+                  onChange={(e) => setRiskDirection(e.target.value as 'Long' | 'Short')}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Long">Long</option>
+                  <option value="Short">Short</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Account Equity ($)</span>
+                <input
+                  type="number"
+                  value={riskAccount}
+                  onChange={(e) => setRiskAccount(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Risk per Trade (%)</span>
+                <input
+                  type="number"
+                  step="0.25"
+                  value={riskPct}
+                  onChange={(e) => setRiskPct(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">Quick risk:</span>
+              {['0.5', '1', '1.5', '2'].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => setRiskPct(pct)}
+                  className={`px-2.5 py-1 rounded-md border text-xs font-mono ${
+                    riskPct === pct
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {pct}%
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Entry ($)</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={riskEntry}
+                  onChange={(e) => setRiskEntry(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Stop Loss ($)</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={riskStop}
+                  onChange={(e) => setRiskStop(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Target ($)</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={riskTarget}
+                  onChange={(e) => setRiskTarget(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 space-y-4">
+            {!positionResult.valid ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-sm text-red-600 dark:text-red-400">
+                {positionResult.error}
+              </div>
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Recommended Size</p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
+                      {positionResult.shares} units
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                      ${positionResult.positionValue.toLocaleString()} ({positionResult.positionPctOfAccount}% acct)
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Max Risk at Stop</p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-1">
+                      -${positionResult.riskDollars.toFixed(2)}
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                      ${positionResult.riskPerShare.toFixed(2)} / unit
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Reward / Ratio</p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-green-600 dark:text-green-400 mt-1">
+                      {positionResult.riskRewardRatio}R
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                      +${positionResult.rewardDollars.toFixed(2)} · BE {positionResult.breakevenWinRatePct}%
+                    </p>
+                  </div>
+                </div>
+
+                {positionResult.warnings.length > 0 && (
+                  <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3.5 space-y-1">
+                    {positionResult.warnings.map((w, idx) => (
+                      <p key={idx} className="text-xs text-amber-800 dark:text-amber-300">
+                        {w}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => void handleLogRiskToJournal()}
+                    className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 whitespace-nowrap"
+                  >
+                    Pre-fill Paper Trade Journal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSendRiskToWatchlist}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    Save Levels to Watchlist
+                  </button>
+                  {riskNotice && (
+                    <span className="text-xs text-green-600 dark:text-green-400">{riskNotice}</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: PAPER-TRADE JOURNAL */}
+      {tab === 'journal' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-xs text-slate-500 dark:text-slate-400">Logged Trades</p>
-              <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 mt-1">
+              <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                 {journalStats.totalTrades}
               </p>
             </div>
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-xs text-slate-500 dark:text-slate-400">Win Rate</p>
-              <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 mt-1">
+              <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                 {journalStats.winRatePct}%
               </p>
             </div>
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-xs text-slate-500 dark:text-slate-400">Total Simulated P/L</p>
               <p
-                className={`text-xl font-bold font-mono mt-1 ${
+                className={`text-xl font-bold font-mono tabular-nums mt-1 ${
                   journalStats.totalPnl >= 0
                     ? 'text-green-600 dark:text-green-400'
                     : 'text-red-600 dark:text-red-400'
@@ -681,21 +1635,54 @@ export function TradingWorkspace() {
               </p>
             </div>
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Average P/L</p>
-              <p
-                className={`text-xl font-bold font-mono mt-1 ${
-                  journalStats.avgPnl >= 0
-                    ? 'text-green-600 dark:text-green-400'
-                    : 'text-red-600 dark:text-red-400'
-                }`}
-              >
-                {formatCurrency(journalStats.avgPnl)}
+              <p className="text-xs text-slate-500 dark:text-slate-400">Profit Factor</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                {journalStats.profitFactor ?? '—'}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Max Drawdown</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-1">
+                -${journalStats.maxDrawdown.toFixed(2)}
               </p>
             </div>
           </div>
 
+          {journalStats.equityCurve.length >= 2 && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Cumulative Simulated Equity Curve
+                </h2>
+                <EquityCurveSvg
+                  points={journalStats.equityCurve.map((pt) => ({ label: pt.label, value: pt.equity }))}
+                  baseline={0}
+                />
+              </div>
+              <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Performance by Setup Tag
+                </h2>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {journalStats.bySetup.slice(0, 5).map((s) => (
+                    <div key={s.setup} className="py-2 flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {s.setup}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
+                        {s.count}t · {s.winRatePct}% ·{' '}
+                        <span className={s.totalPnl >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}>
+                          {formatCurrency(s.totalPnl)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Pre-Trade Checklist + Log Simulated Trade */}
             <div className="lg:col-span-5 space-y-4">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -839,7 +1826,6 @@ export function TradingWorkspace() {
               </form>
             </div>
 
-            {/* Journal Table & AI Review */}
             <div className="lg:col-span-7 space-y-4">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -867,9 +1853,39 @@ export function TradingWorkspace() {
                   </div>
                 </div>
 
-                {trades.length === 0 ? (
+                {/* Search & Filter Row */}
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-950/50">
+                  <div className="relative flex-1 min-w-[160px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={journalSearch}
+                      onChange={(e) => setJournalSearch(e.target.value)}
+                      placeholder="Filter symbol or setup..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 p-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
+                    {(['All', 'Long', 'Short'] as const).map((side) => (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => setJournalSideFilter(side)}
+                        className={`px-2.5 py-1 rounded text-xs font-medium ${
+                          journalSideFilter === side
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {side}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredTrades.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                    No simulated trades logged yet. Enter your first paper trade on the left.
+                    No matching simulated trades found.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -885,7 +1901,7 @@ export function TradingWorkspace() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {trades.map((t) => (
+                        {filteredTrades.map((t) => (
                           <tr key={t.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                             <td className="px-4 py-2.5">
                               <div className="font-semibold text-slate-900 dark:text-slate-100">
@@ -898,14 +1914,14 @@ export function TradingWorkspace() {
                             <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
                               {t.direction}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300">
+                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                               ${t.entryPrice.toFixed(2)}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300">
+                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                               ${t.exitPrice.toFixed(2)}
                             </td>
                             <td
-                              className={`px-3 py-2.5 text-right font-mono font-medium ${
+                              className={`px-3 py-2.5 text-right font-mono tabular-nums font-medium ${
                                 t.pnl >= 0
                                   ? 'text-green-600 dark:text-green-400'
                                   : 'text-red-600 dark:text-red-400'
@@ -940,6 +1956,187 @@ export function TradingWorkspace() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: WATCHLIST & SESSION GAMEPLAN */}
+      {tab === 'watchlist' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleAddWatchlistItem}
+            className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
+          >
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Add Symbol to Watchlist
+            </h2>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Ticker</span>
+                <input
+                  type="text"
+                  value={wlSymbol}
+                  onChange={(e) => setWlSymbol(e.target.value)}
+                  placeholder="QQQ"
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono uppercase text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Bias</span>
+                <select
+                  value={wlBias}
+                  onChange={(e) => setWlBias(e.target.value as WatchlistEntry['bias'])}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Bullish">Bullish</option>
+                  <option value="Bearish">Bearish</option>
+                  <option value="Neutral">Neutral</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Support</span>
+                <input
+                  type="text"
+                  value={wlSupport}
+                  onChange={(e) => setWlSupport(e.target.value)}
+                  placeholder="502.00"
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Resist</span>
+                <input
+                  type="text"
+                  value={wlResistance}
+                  onChange={(e) => setWlResistance(e.target.value)}
+                  placeholder="512.50"
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Invalid</span>
+                <input
+                  type="text"
+                  value={wlInvalidation}
+                  onChange={(e) => setWlInvalidation(e.target.value)}
+                  placeholder="498.00"
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+            <label className="block text-xs">
+              <span className="text-slate-600 dark:text-slate-400">Catalyst / Plan Notes</span>
+              <textarea
+                rows={2}
+                value={wlNotes}
+                onChange={(e) => setWlNotes(e.target.value)}
+                placeholder="Key levels, volume trigger, or news catalyst..."
+                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2.5 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={!wlSymbol.trim()}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Add to Watchlist</span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-8 space-y-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Active Watchlist ({watchlist.length})
+                </h2>
+                <button
+                  type="button"
+                  disabled={watchlist.length === 0 || isPlanningWatchlist}
+                  onClick={() => void handleGenerateWatchlistPlan()}
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isPlanningWatchlist && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{isPlanningWatchlist ? 'Planning...' : 'AI Session Gameplan'}</span>
+                </button>
+              </div>
+
+              <div className="p-4 border-b border-slate-100 dark:border-slate-800">
+                <input
+                  type="text"
+                  value={marketNotes}
+                  onChange={(e) => setMarketNotes(e.target.value)}
+                  placeholder="Optional macro / session context (e.g. CPI morning, FOMC at 2pm, tech leading)..."
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              {watchlist.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Add symbols on the left to build your session watchlist.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {watchlist.map((item) => (
+                    <div key={item.id} className="p-4 flex items-start justify-between gap-4">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                            {item.symbol}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">·</span>
+                          <span
+                            className={`font-medium ${
+                              item.bias === 'Bullish'
+                                ? 'text-green-600 dark:text-green-400'
+                                : item.bias === 'Bearish'
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {item.bias}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">·</span>
+                          <span className="font-mono text-slate-500 dark:text-slate-400">
+                            Sup {item.support} / Res {item.resistance} / Inv {item.invalidation}
+                          </span>
+                        </div>
+                        {item.notes && (
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            {item.notes}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.symbol}`}
+                        onClick={() => setWatchlist((prev) => prev.filter((w) => w.id !== item.id))}
+                        className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {watchlistError && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                {watchlistError}
+              </p>
+            )}
+
+            {watchlistPlan && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  BRIVS AI Session Gameplan
+                </h3>
+                <MarkdownContent content={watchlistPlan} />
+              </div>
+            )}
           </div>
         </div>
       )}

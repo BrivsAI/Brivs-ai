@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import {
   BarChart3,
+  Briefcase,
   CheckSquare,
   CreditCard,
   FileText,
   Globe,
   Hammer,
   Home,
+  Image,
   Menu,
   MessageSquare,
+  Monitor,
   Moon,
   Plus,
   SlidersHorizontal,
@@ -16,10 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { CopilotWorkspace } from './components/CopilotWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilesWorkspace } from './components/FilesWorkspace';
 import { HomeLaunchpad } from './components/HomeLaunchpad';
+import { ImagesWorkspace } from './components/ImagesWorkspace';
 import { MakeWorkspace } from './components/MakeWorkspace';
+import { OpsWorkspace } from './components/OpsWorkspace';
 import { PersonalizeModal } from './components/PersonalizeModal';
 import { PlansWorkspace } from './components/PlansWorkspace';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
@@ -36,10 +42,13 @@ const NAV_ITEMS: Array<{
   { id: 'home', label: 'Home', icon: Home },
   { id: 'chat', label: 'Ask Anything', icon: MessageSquare },
   { id: 'make', label: 'Make Something', icon: Hammer },
+  { id: 'hub', label: 'Notes, Email & Ops', icon: Briefcase },
+  { id: 'images', label: 'Image Studio', icon: Image },
   { id: 'workflows', label: 'Get Things Done', icon: CheckSquare },
   { id: 'trading', label: 'Trading & Markets', icon: BarChart3 },
   { id: 'research', label: 'Research Anything', icon: Globe },
   { id: 'files', label: 'Work With Files', icon: FileText },
+  { id: 'copilot', label: 'Screen Copilot', icon: Monitor },
 ];
 
 function WorkspaceShell() {
@@ -248,10 +257,13 @@ function WorkspaceShell() {
           {activeView === 'home' && <HomeLaunchpad />}
           {activeView === 'chat' && <ChatWorkspace />}
           {activeView === 'make' && <MakeWorkspace />}
+          {activeView === 'hub' && <OpsWorkspace />}
+          {activeView === 'images' && <ImagesWorkspace />}
           {activeView === 'workflows' && <WorkflowsWorkspace />}
           {activeView === 'trading' && <TradingWorkspace />}
           {activeView === 'research' && <ResearchWorkspace />}
           {activeView === 'files' && <FilesWorkspace />}
+          {activeView === 'copilot' && <CopilotWorkspace />}
           {activeView === 'plans' && <PlansWorkspace />}
         </main>
       </div>

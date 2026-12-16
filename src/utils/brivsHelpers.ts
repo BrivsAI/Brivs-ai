@@ -1,11 +1,14 @@
 export type WorkspaceView =
   | 'home'
   | 'chat'
+  | 'images'
   | 'make'
+  | 'hub'
   | 'workflows'
   | 'trading'
   | 'research'
   | 'files'
+  | 'copilot'
   | 'plans';
 
 export type PlanTier = 'Free' | 'Starter' | 'Pro' | 'Ultimate';
