@@ -43,6 +43,49 @@ test('resolveEffectiveTier enforces verified admin and active paid subscriptions
     }),
     'Pro'
   );
+  const now = 1_700_000_000_000;
+  // Valid 24h provisional Venmo pass
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'buyer@example.com',
+      emailVerified: true,
+      plan: 'Pro',
+      subscriptionStatus: 'pending',
+      pendingRequestStatus: 'pending',
+      pendingCreatedAtMs: now - 2 * 60 * 60 * 1000,
+      now,
+    }),
+    'Pro'
+  );
+  // Expired after 24h falls back to Free
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'buyer@example.com',
+      emailVerified: true,
+      plan: 'Pro',
+      subscriptionStatus: 'pending',
+      pendingRequestStatus: 'pending',
+      pendingCreatedAtMs: now - 25 * 60 * 60 * 1000,
+      now,
+    }),
+    'Free'
+  );
+  // Admin-declined payment request immediately revokes provisional access
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'buyer@example.com',
+      emailVerified: true,
+      plan: 'Pro',
+      subscriptionStatus: 'pending',
+      pendingRequestStatus: 'declined',
+      pendingCreatedAtMs: now - 10 * 60 * 1000,
+      now,
+    }),
+    'Free'
+  );
 });
 
 test('UsageLimiter blocks burst flooding and respects tier quotas', () => {

@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Copy,
   FilePlus,
+  FileText,
   Loader2,
   Mail,
   Pin,
@@ -184,6 +185,7 @@ export function OpsWorkspace() {
   const [newClientValue, setNewClientValue] = useState('500');
   const [newClientFollowUp, setNewClientFollowUp] = useState('');
   const [newClientNotes, setNewClientNotes] = useState('');
+  const [proposalLoadingId, setProposalLoadingId] = useState<string | null>(null);
 
   // Daily Brief state
   const [briefLoading, setBriefLoading] = useState(false);
@@ -472,6 +474,43 @@ export function OpsWorkspace() {
     setEmailSubject('');
     setEmailBody('');
     setTab('email');
+  };
+
+  const generateClientProposal = async (client: ClientItem) => {
+    setErrorMsg(null);
+    setProposalLoadingId(client.id);
+    try {
+      const promptBody = `Draft a crisp, client-ready Scope of Work & Project Proposal for:\n- Client: ${client.name} (${client.company})\n- Stage: ${client.stage}\n- Estimated Budget: $${client.valueUsd.toLocaleString()}\n- Context & Goals: ${client.notes || 'General AI & brand launch deliverables'}\n\nInclude sections: Objective, Deliverables, 2-Week Timeline, Investment Summary ($${client.valueUsd.toLocaleString()}), and Next Step.`;
+      const res = await authFetch('/api/ai/workspace-assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: 'editor',
+          title: `Proposal · ${client.company}`,
+          content: promptBody,
+          personalization: personalProfile,
+        }),
+      });
+      const data = (await res.json()) as { result?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not draft client proposal.');
+      const nextNote: NoteItem = {
+        id: `note_prop_${Date.now()}`,
+        title: `Proposal · ${client.company} ($${client.valueUsd.toLocaleString()})`,
+        category: 'Client',
+        pinned: true,
+        content: data.result || promptBody,
+        updatedAtLabel: 'Just now',
+      };
+      setNotes((prev) => [nextNote, ...prev]);
+      setActiveNoteId(nextNote.id);
+      setAssistOutput(null);
+      setTab('notes');
+      await incrementUsage('analysis');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate client proposal.');
+    } finally {
+      setProposalLoadingId(null);
+    }
   };
 
   // Daily Brief helper
@@ -1205,6 +1244,19 @@ export function OpsWorkspace() {
                           </td>
                           <td className="py-2.5 text-right">
                             <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={proposalLoadingId === c.id}
+                                onClick={() => void generateClientProposal(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                {proposalLoadingId === c.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <FileText className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>{proposalLoadingId === c.id ? 'Drafting...' : 'Proposal'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => emailClient(c)}

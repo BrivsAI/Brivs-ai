@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   Briefcase,
@@ -14,11 +14,14 @@ import {
   Monitor,
   Moon,
   Plus,
+  Search,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { CommandPalette } from './components/CommandPalette';
 import { CopilotWorkspace } from './components/CopilotWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilesWorkspace } from './components/FilesWorkspace';
@@ -30,26 +33,46 @@ import { PersonalizeModal } from './components/PersonalizeModal';
 import { PlansWorkspace } from './components/PlansWorkspace';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
 import { TradingWorkspace } from './components/TradingWorkspace';
+import { UpdatesFeedbackModal } from './components/UpdatesFeedbackModal';
 import { WorkflowsWorkspace } from './components/WorkflowsWorkspace';
 import { useWorkspace, WorkspaceProvider } from './context/WorkspaceContext';
 import type { WorkspaceView } from './utils/brivsHelpers';
 
-const NAV_ITEMS: Array<{
+interface NavEntry {
   id: WorkspaceView;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'chat', label: 'Ask Anything', icon: MessageSquare },
-  { id: 'make', label: 'Make Something', icon: Hammer },
-  { id: 'hub', label: 'Notes, Email & Ops', icon: Briefcase },
-  { id: 'images', label: 'Image Studio', icon: Image },
-  { id: 'workflows', label: 'Get Things Done', icon: CheckSquare },
-  { id: 'trading', label: 'Trading & Markets', icon: BarChart3 },
-  { id: 'research', label: 'Research Anything', icon: Globe },
-  { id: 'files', label: 'Work With Files', icon: FileText },
-  { id: 'copilot', label: 'Screen Copilot', icon: Monitor },
+}
+
+const NAV_GROUPS: Array<{ title: string; items: NavEntry[] }> = [
+  {
+    title: 'Core',
+    items: [
+      { id: 'home', label: 'Home', icon: Home },
+      { id: 'chat', label: 'Ask Anything', icon: MessageSquare },
+    ],
+  },
+  {
+    title: 'Create & Operate',
+    items: [
+      { id: 'make', label: 'Make Something', icon: Hammer },
+      { id: 'hub', label: 'Notes, Email & Ops', icon: Briefcase },
+      { id: 'images', label: 'Image Studio', icon: Image },
+      { id: 'workflows', label: 'Get Things Done', icon: CheckSquare },
+    ],
+  },
+  {
+    title: 'Intelligence & Markets',
+    items: [
+      { id: 'trading', label: 'Trading & Markets', icon: BarChart3 },
+      { id: 'research', label: 'Research Anything', icon: Globe },
+      { id: 'files', label: 'Work With Files', icon: FileText },
+      { id: 'copilot', label: 'Screen Copilot', icon: Monitor },
+    ],
+  },
 ];
+
+const ALL_NAV_ITEMS: NavEntry[] = NAV_GROUPS.flatMap((g) => g.items);
 
 function WorkspaceShell() {
   const {
@@ -67,11 +90,24 @@ function WorkspaceShell() {
   } = useWorkspace();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const currentTitle =
     activeView === 'plans'
       ? 'Plans & Usage'
-      : NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Home';
+      : ALL_NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Home';
 
   const selectView = (view: WorkspaceView) => {
     setActiveView(view);
@@ -79,19 +115,24 @@ function WorkspaceShell() {
   };
 
   const sidebarContent = (
-    <div className="h-full flex flex-col justify-between p-4 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
-      <div className="space-y-6">
+    <div className="h-full flex flex-col justify-between p-4 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 overflow-y-auto">
+      <div className="space-y-5">
         {/* Brand Identity */}
         <div className="px-2 pt-1 flex items-center justify-between">
           <div>
             <button
               type="button"
               onClick={() => selectView('home')}
-              className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap"
+              className="flex items-center gap-2.5 text-left whitespace-nowrap group"
             >
-              BRIVS AI
+              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-600 text-white text-xs font-bold tracking-tight shadow-xs">
+                B
+              </span>
+              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                BRIVS AI
+              </span>
             </button>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 pl-9">
               Created by Brivs
             </p>
           </div>
@@ -105,38 +146,45 @@ function WorkspaceShell() {
           </button>
         </div>
 
-        {/* Navigation Links */}
-        <nav aria-label="Workspace sections" className="space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectView(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        {/* Grouped Navigation Links */}
+        <nav aria-label="Workspace sections" className="space-y-4">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <p className="px-3 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                {group.title}
+              </p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectView(item.id)}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap ${
+                      active
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
       </div>
 
       {/* Sidebar Footer */}
-      <div className="space-y-2 pt-4 border-t border-slate-200 dark:border-slate-800">
+      <div className="space-y-1.5 pt-4 mt-4 border-t border-slate-200 dark:border-slate-800">
         <button
           type="button"
           onClick={() => selectView('plans')}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
             activeView === 'plans'
-              ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+              ? 'bg-blue-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
         >
@@ -144,7 +192,11 @@ function WorkspaceShell() {
             <CreditCard className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Plans & Usage</span>
           </span>
-          <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+          <span
+            className={`text-xs font-mono ${
+              activeView === 'plans' ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
             {isAdmin ? 'Admin' : plan}
           </span>
         </button>
@@ -165,6 +217,21 @@ function WorkspaceShell() {
 
         <button
           type="button"
+          onClick={() => {
+            setUpdatesOpen(true);
+            setMobileMenuOpen(false);
+          }}
+          className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <Sparkles className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <span>Updates &amp; Feedback</span>
+          </span>
+          <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">Live</span>
+        </button>
+
+        <button
+          type="button"
           onClick={toggleTheme}
           className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
         >
@@ -178,7 +245,7 @@ function WorkspaceShell() {
           </span>
         </button>
 
-        <div className="px-3 pt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
+        <div className="px-3 pt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
           {isSyncing
             ? 'Syncing workspace...'
             : user
@@ -211,8 +278,7 @@ function WorkspaceShell() {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb — concise link — 1 primary action */}
-        <header className="h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 md:px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
+        <header className="h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-4 md:px-6 flex items-center justify-between gap-6 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -229,12 +295,21 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-600 dark:text-slate-300 hover:border-blue-500/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+              <span>Quick Jump</span>
+              <span className="font-mono text-[11px] text-slate-400">⌘K</span>
+            </button>
             {!user && (
               <button
                 type="button"
                 onClick={() => void signIn()}
-                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="hidden md:inline-flex px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 Sign in with Google
               </button>
@@ -245,7 +320,7 @@ function WorkspaceShell() {
                 startNewConversation();
                 setActiveView('chat');
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>New Chat</span>
@@ -268,6 +343,8 @@ function WorkspaceShell() {
         </main>
       </div>
       <PersonalizeModal />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <UpdatesFeedbackModal open={updatesOpen} onClose={() => setUpdatesOpen(false)} />
     </div>
   );
 }

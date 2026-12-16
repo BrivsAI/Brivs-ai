@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Loader2, Search, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
@@ -16,7 +16,14 @@ const SAMPLE_TOPICS = [
 ];
 
 export function ResearchWorkspace() {
-  const { projects, saveArtifact, deleteArtifact, incrementUsage } = useWorkspace();
+  const {
+    projects,
+    saveArtifact,
+    deleteArtifact,
+    incrementUsage,
+    pendingResearchTopic,
+    setPendingResearchTopic,
+  } = useWorkspace();
   const [topic, setTopic] = useState('');
   const [angle, setAngle] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -24,38 +31,53 @@ export function ResearchWorkspace() {
   const [sources, setSources] = useState<ResearchSource[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const ranPendingRef = useRef(false);
 
   const savedBriefs = projects.filter((p) => p.kind === 'research-brief');
 
-  const runResearch = async (topicQuery: string) => {
-    const cleanTopic = topicQuery.trim();
-    if (!cleanTopic) return;
-    setErrorMsg(null);
-    setSavedNotice(false);
-    setIsLoading(true);
-    setTopic(cleanTopic);
+  const runResearch = useCallback(
+    async (topicQuery: string) => {
+      const cleanTopic = topicQuery.trim();
+      if (!cleanTopic) return;
+      setErrorMsg(null);
+      setSavedNotice(false);
+      setIsLoading(true);
+      setTopic(cleanTopic);
 
-    try {
-      const res = await authFetch('/api/ai/research', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: cleanTopic, angle }),
+      try {
+        const res = await authFetch('/api/ai/research', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic: cleanTopic, angle }),
+        });
+        const data = (await res.json()) as {
+          report?: string;
+          sources?: ResearchSource[];
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || 'Could not complete research.');
+        setReport(data.report || '');
+        setSources(Array.isArray(data.sources) ? data.sources : []);
+        await incrementUsage('analysis');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to run research right now.');
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [angle, incrementUsage]
+  );
+
+  useEffect(() => {
+    if (pendingResearchTopic && !ranPendingRef.current) {
+      ranPendingRef.current = true;
+      const queuedTopic = pendingResearchTopic;
+      setPendingResearchTopic(null);
+      void runResearch(queuedTopic).finally(() => {
+        ranPendingRef.current = false;
       });
-      const data = (await res.json()) as {
-        report?: string;
-        sources?: ResearchSource[];
-        error?: string;
-      };
-      if (!res.ok) throw new Error(data.error || 'Could not complete research.');
-      setReport(data.report || '');
-      setSources(Array.isArray(data.sources) ? data.sources : []);
-      await incrementUsage('analysis');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to run research right now.');
-    } finally {
-      setIsLoading(false);
     }
-  };
+  }, [pendingResearchTopic, runResearch, setPendingResearchTopic]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

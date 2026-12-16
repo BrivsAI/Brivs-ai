@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Camera,
   Download,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -16,16 +18,41 @@ import {
   calculateJournalStats,
   calculatePaperTradePnl,
   calculatePositionSize,
+  computeOptionsPayoff,
   exportTradesToCsv,
   type BacktestStrategyId,
   type MarketAnalysisSummary,
+  type MarketCandle,
+  type OptionLegInput,
   parseMarketCsv,
   runStrategyBacktest,
   SAMPLE_MARKET_CSV,
+  simulateMonteCarloEquity,
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
 
-type TradingTab = 'analyzer' | 'backtest' | 'risk' | 'journal' | 'watchlist';
+type TradingTab =
+  | 'analyzer'
+  | 'scanner'
+  | 'backtest'
+  | 'options'
+  | 'montecarlo'
+  | 'risk'
+  | 'journal'
+  | 'watchlist';
+
+interface ScannerRow {
+  symbol: string;
+  price: number | null;
+  dayChangePct: number | null;
+  periodChangePct: number | null;
+  rsi14: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  volumeRatio: number | null;
+  trendContext: string;
+  ok: boolean;
+}
 
 interface WatchlistEntry {
   id: string;
@@ -73,27 +100,34 @@ function loadWatchlist(): WatchlistEntry[] {
 
 function MarketSvgChart({
   summary,
+  chartStyle,
   showSma,
   showEma,
   showBollinger,
+  showRsi,
 }: {
   summary: MarketAnalysisSummary;
+  chartStyle: 'line' | 'candles';
   showSma: boolean;
   showEma: boolean;
   showBollinger: boolean;
+  showRsi: boolean;
 }) {
   const width = 800;
-  const height = 290;
+  const height = showRsi ? 360 : 290;
   const padL = 58;
   const padR = 16;
   const padT = 16;
   const priceH = 190;
   const volTop = 218;
   const volH = 44;
+  const rsiTop = 278;
+  const rsiH = 56;
 
   const series = summary.series;
   const allPrices = series.flatMap((p) => {
-    const vals: Array<number | null> = [p.close];
+    const vals: Array<number | null> =
+      chartStyle === 'candles' ? [p.high, p.low, p.close] : [p.close];
     if (showSma) vals.push(p.sma20, p.sma50);
     if (showEma) vals.push(p.ema9, p.ema21);
     if (showBollinger) vals.push(p.bbUpper, p.bbLower);
@@ -108,17 +142,19 @@ function MarketSvgChart({
   const xAt = (i: number) =>
     padL + (series.length <= 1 ? 0 : (i / (series.length - 1)) * plotW);
   const yAt = (price: number) => padT + ((maxPrice - price) / range) * priceH;
+  const yRsi = (val: number) => rsiTop + ((100 - val) / 100) * rsiH;
 
   const maxVol = Math.max(...series.map((p) => p.volume), 1);
   const barW = Math.max(2, plotW / Math.max(series.length, 1) - 1.5);
+  const candleW = Math.max(3, Math.min(10, barW * 0.85));
 
-  const buildPath = (getter: (p: (typeof series)[number]) => number | null) => {
+  const buildPath = (getter: (p: (typeof series)[number]) => number | null, yMapper = yAt) => {
     let d = '';
     series.forEach((pt, idx) => {
       const val = getter(pt);
       if (val === null) return;
       const cmd = d === '' ? 'M' : 'L';
-      d += `${cmd}${xAt(idx).toFixed(1)},${yAt(val).toFixed(1)} `;
+      d += `${cmd}${xAt(idx).toFixed(1)},${yMapper(val).toFixed(1)} `;
     });
     return d.trim();
   };
@@ -130,6 +166,7 @@ function MarketSvgChart({
   const ema21Path = showEma ? buildPath((p) => p.ema21) : '';
   const bbUpperPath = showBollinger ? buildPath((p) => p.bbUpper) : '';
   const bbLowerPath = showBollinger ? buildPath((p) => p.bbLower) : '';
+  const rsiPath = showRsi ? buildPath((p) => p.rsi14, yRsi) : '';
 
   const ticks = [maxPrice, minPrice + range * 0.5, minPrice];
 
@@ -142,7 +179,7 @@ function MarketSvgChart({
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-blue-600 inline-block" aria-hidden="true" />
-            Close
+            {chartStyle === 'candles' ? 'OHLC Candles' : 'Close'}
           </span>
           {showSma && (
             <>
@@ -172,6 +209,12 @@ function MarketSvgChart({
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-slate-400 inline-block" aria-hidden="true" />
               BB (20,2)
+            </span>
+          )}
+          {showRsi && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-sky-500 inline-block" aria-hidden="true" />
+              RSI (14)
             </span>
           )}
         </div>
@@ -218,7 +261,35 @@ function MarketSvgChart({
         {sma20Path && <path d={sma20Path} fill="none" stroke="#d97706" strokeWidth="1.6" />}
         {ema21Path && <path d={ema21Path} fill="none" stroke="#ec4899" strokeWidth="1.5" />}
         {ema9Path && <path d={ema9Path} fill="none" stroke="#8b5cf6" strokeWidth="1.5" />}
-        {closePath && <path d={closePath} fill="none" stroke="#2563eb" strokeWidth="2.2" />}
+
+        {chartStyle === 'candles' ? (
+          series.map((pt, idx) => {
+            const x = xAt(idx);
+            const yHigh = yAt(pt.high);
+            const yLow = yAt(pt.low);
+            const yOpen = yAt(pt.open);
+            const yClose = yAt(pt.close);
+            const isUp = pt.close >= pt.open;
+            const color = isUp ? '#16a34a' : '#dc2626';
+            const bodyTop = Math.min(yOpen, yClose);
+            const bodyH = Math.max(1.5, Math.abs(yOpen - yClose));
+            return (
+              <g key={idx}>
+                <line x1={x} y1={yHigh} x2={x} y2={yLow} stroke={color} strokeWidth="1.2" />
+                <rect
+                  x={x - candleW / 2}
+                  y={bodyTop}
+                  width={candleW}
+                  height={bodyH}
+                  fill={color}
+                  rx="0.5"
+                />
+              </g>
+            );
+          })
+        ) : (
+          closePath && <path d={closePath} fill="none" stroke="#2563eb" strokeWidth="2.2" />
+        )}
 
         {/* Volume Subplot */}
         <line
@@ -244,6 +315,42 @@ function MarketSvgChart({
           );
         })}
 
+        {/* Optional RSI (14) Subplot */}
+        {showRsi && (
+          <g>
+            <line
+              x1={padL}
+              y1={rsiTop}
+              x2={width - padR}
+              y2={rsiTop}
+              stroke="currentColor"
+              className="text-slate-200 dark:text-slate-800"
+            />
+            {[70, 30].map((lvl) => (
+              <g key={lvl}>
+                <line
+                  x1={padL}
+                  y1={yRsi(lvl)}
+                  x2={width - padR}
+                  y2={yRsi(lvl)}
+                  stroke="currentColor"
+                  className="text-slate-300 dark:text-slate-700"
+                  strokeDasharray="3 3"
+                />
+                <text
+                  x={padL - 8}
+                  y={yRsi(lvl) + 3}
+                  textAnchor="end"
+                  className="fill-slate-400 text-[9px] font-mono"
+                >
+                  {lvl}
+                </text>
+              </g>
+            ))}
+            {rsiPath && <path d={rsiPath} fill="none" stroke="#0ea5e9" strokeWidth="1.6" />}
+          </g>
+        )}
+
         <text
           x={padL}
           y={height - 8}
@@ -261,6 +368,165 @@ function MarketSvgChart({
         </text>
       </svg>
     </div>
+  );
+}
+
+function OptionsPayoffSvg({
+  points,
+  spotPrice,
+}: {
+  points: Array<{ price: number; pnl: number }>;
+  spotPrice: number;
+}) {
+  if (points.length < 2) return null;
+  const width = 680;
+  const height = 220;
+  const padL = 64;
+  const padR = 16;
+  const padT = 18;
+  const padB = 26;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const prices = points.map((p) => p.price);
+  const pnls = points.map((p) => p.pnl);
+  const minP = Math.min(...prices);
+  const maxP = Math.max(...prices);
+  const minY = Math.min(...pnls, 0);
+  const maxY = Math.max(...pnls, 0);
+  const rangeP = maxP - minP || 1;
+  const rangeY = maxY - minY || 1;
+
+  const xAt = (p: number) => padL + ((p - minP) / rangeP) * plotW;
+  const yAt = (v: number) => padT + ((maxY - v) / rangeY) * plotH;
+  const zeroY = yAt(0);
+  const spotX = xAt(Math.min(maxP, Math.max(minP, spotPrice)));
+
+  const path = points
+    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${xAt(pt.price).toFixed(1)},${yAt(pt.pnl).toFixed(1)}`)
+    .join(' ');
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+      role="img"
+      aria-label="Options expiration payoff diagram"
+    >
+      <line
+        x1={padL}
+        y1={zeroY}
+        x2={width - padR}
+        y2={zeroY}
+        stroke="currentColor"
+        className="text-slate-300 dark:text-slate-700"
+      />
+      <line
+        x1={spotX}
+        y1={padT}
+        x2={spotX}
+        y2={padT + plotH}
+        stroke="#2563eb"
+        strokeWidth="1.2"
+        strokeDasharray="4 3"
+      />
+      <path d={path} fill="none" stroke="#16a34a" strokeWidth="2.4" />
+      <text x={padL - 8} y={padT + 8} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${maxY.toFixed(0)}
+      </text>
+      <text x={padL - 8} y={zeroY + 3} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        $0
+      </text>
+      <text x={padL - 8} y={padT + plotH} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${minY.toFixed(0)}
+      </text>
+      <text x={spotX + 4} y={padT + 10} className="fill-blue-600 dark:fill-blue-400 text-[10px] font-mono">
+        Spot ${spotPrice.toFixed(2)}
+      </text>
+      <text x={padL} y={height - 6} className="fill-slate-500 text-[10px] font-mono">
+        ${minP.toFixed(1)}
+      </text>
+      <text x={width - padR} y={height - 6} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${maxP.toFixed(1)}
+      </text>
+    </svg>
+  );
+}
+
+function MonteCarloFanSvg({
+  paths,
+  startingCapital,
+}: {
+  paths: number[][];
+  startingCapital: number;
+}) {
+  if (paths.length === 0 || paths[0].length < 2) return null;
+  const width = 680;
+  const height = 230;
+  const padL = 66;
+  const padR = 16;
+  const padT = 16;
+  const padB = 24;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const flat = paths.flat();
+  const minY = Math.min(...flat, startingCapital * 0.5);
+  const maxY = Math.max(...flat, startingCapital * 1.1);
+  const rangeY = maxY - minY || 1;
+  const steps = paths[0].length;
+
+  const xAt = (i: number) => padL + (i / (steps - 1)) * plotW;
+  const yAt = (v: number) => padT + ((maxY - v) / rangeY) * plotH;
+
+  const sortedByEnd = [...paths].sort((a, b) => a[a.length - 1] - b[b.length - 1]);
+  const medianPath = sortedByEnd[Math.floor(sortedByEnd.length / 2)] || paths[0];
+
+  const buildCurve = (arr: number[]) =>
+    arr.map((v, idx) => `${idx === 0 ? 'M' : 'L'}${xAt(idx).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+      role="img"
+      aria-label="Monte Carlo equity simulation paths"
+    >
+      <line
+        x1={padL}
+        y1={yAt(startingCapital)}
+        x2={width - padR}
+        y2={yAt(startingCapital)}
+        stroke="currentColor"
+        className="text-slate-300 dark:text-slate-700"
+        strokeDasharray="4 3"
+      />
+      {paths.map((p, idx) => (
+        <path
+          key={idx}
+          d={buildCurve(p)}
+          fill="none"
+          stroke={p[p.length - 1] >= startingCapital ? 'rgba(37, 99, 235, 0.25)' : 'rgba(220, 38, 38, 0.22)'}
+          strokeWidth="1.2"
+        />
+      ))}
+      <path d={buildCurve(medianPath)} fill="none" stroke="#16a34a" strokeWidth="2.4" />
+      <text x={padL - 8} y={padT + 8} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${Math.round(maxY).toLocaleString()}
+      </text>
+      <text x={padL - 8} y={yAt(startingCapital) + 3} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${Math.round(startingCapital).toLocaleString()}
+      </text>
+      <text x={padL - 8} y={padT + plotH} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        ${Math.round(minY).toLocaleString()}
+      </text>
+      <text x={padL} y={height - 6} className="fill-slate-500 text-[10px] font-mono">
+        Trade 0
+      </text>
+      <text x={width - padR} y={height - 6} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+        Trade {steps - 1} (Median Path in Green)
+      </text>
+    </svg>
   );
 }
 
@@ -360,11 +626,16 @@ export function TradingWorkspace() {
 
   const [tab, setTab] = useState<TradingTab>('analyzer');
 
-  // Tab 1: Analyzer + Chart Screenshot Vision
+  // Tab 1: Analyzer + Live Market Lookup + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
+  const [liveSymbol, setLiveSymbol] = useState('SPY');
+  const [liveTimeframe, setLiveTimeframe] = useState<'5d/15m' | '1mo/1d' | '3mo/1d' | '6mo/1d' | '1y/1wk'>('3mo/1d');
+  const [isFetchingLive, setIsFetchingLive] = useState(false);
+  const [chartStyle, setChartStyle] = useState<'line' | 'candles'>('candles');
   const [showSma, setShowSma] = useState(true);
   const [showEma, setShowEma] = useState(true);
   const [showBollinger, setShowBollinger] = useState(false);
+  const [showRsi, setShowRsi] = useState(true);
   const [csvError, setCsvError] = useState<string | null>(null);
   const [observations, setObservations] = useState('');
   const [scenarioA, setScenarioA] = useState({
@@ -447,6 +718,27 @@ export function TradingWorkspace() {
   const [isPlanningWatchlist, setIsPlanningWatchlist] = useState(false);
   const [watchlistError, setWatchlistError] = useState<string | null>(null);
 
+  // Tab: Live Scanner
+  const [scannerSymbols, setScannerSymbols] = useState('SPY, QQQ, NVDA, AAPL, TSLA, BTC-USD, AMD, MSFT');
+  const [scannerRows, setScannerRows] = useState<ScannerRow[]>([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+
+  // Tab: Options Lab
+  const [optSpot, setOptSpot] = useState('595');
+  const [optLegs, setOptLegs] = useState<OptionLegInput[]>([
+    { type: 'call', side: 'long', strike: 590, premium: 11.5, contracts: 1 },
+    { type: 'call', side: 'short', strike: 605, premium: 4.8, contracts: 1 },
+  ]);
+
+  // Tab: Monte Carlo & Kelly
+  const [mcCapital, setMcCapital] = useState('25000');
+  const [mcWinRate, setMcWinRate] = useState('48');
+  const [mcAvgWinR, setMcAvgWinR] = useState('2.2');
+  const [mcAvgLossR, setMcAvgLossR] = useState('1.0');
+  const [mcRiskPct, setMcRiskPct] = useState('1.5');
+  const [mcTrades, setMcTrades] = useState('60');
+
   useEffect(() => {
     try {
       localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(watchlist));
@@ -495,6 +787,39 @@ export function TradingWorkspace() {
     });
   }, [summary, btStrategy, btCapital, btStopAtr, btTargetR]);
 
+  const allStrategyComparison = useMemo(() => {
+    if (!summary) return [];
+    const cap = Math.max(100, Number.parseFloat(btCapital) || 10000);
+    const stopMult = Math.max(0.5, Number.parseFloat(btStopAtr) || 1.5);
+    const tpR = Math.max(0.5, Number.parseFloat(btTargetR) || 2.5);
+    const ids: BacktestStrategyId[] = ['sma-cross', 'ema-pullback', 'rsi-reversion', 'bb-breakout'];
+    return ids.map((id) => ({
+      id,
+      result: runStrategyBacktest(summary.series, {
+        strategy: id,
+        initialCapital: cap,
+        stopAtrMult: stopMult,
+        takeProfitR: tpR,
+      }),
+    }));
+  }, [summary, btCapital, btStopAtr, btTargetR]);
+
+  const optionsResult = useMemo(() => {
+    const spot = Number.parseFloat(optSpot) || 100;
+    return computeOptionsPayoff(spot, optLegs);
+  }, [optSpot, optLegs]);
+
+  const monteCarloResult = useMemo(() => {
+    return simulateMonteCarloEquity({
+      startingCapital: Number.parseFloat(mcCapital) || 25000,
+      winRatePct: Number.parseFloat(mcWinRate) || 48,
+      avgWinR: Number.parseFloat(mcAvgWinR) || 2.0,
+      avgLossR: Number.parseFloat(mcAvgLossR) || 1.0,
+      riskPerTradePct: Number.parseFloat(mcRiskPct) || 1.5,
+      tradesCount: Number.parseFloat(mcTrades) || 60,
+    });
+  }, [mcCapital, mcWinRate, mcAvgWinR, mcAvgLossR, mcRiskPct, mcTrades]);
+
   const loadSampleDataset = () => {
     setCsvError(null);
     setBriefText('');
@@ -503,6 +828,61 @@ export function TradingWorkspace() {
     const candles = parseMarketCsv(SAMPLE_MARKET_CSV);
     setSummary(analyzeMarketData(candles, 'Sample Dataset (65 Sessions)'));
   };
+
+  const handleFetchLiveChart = async (symbolOverride?: string) => {
+    const targetSym = (symbolOverride ?? liveSymbol).trim().toUpperCase();
+    if (!targetSym) return;
+    if (symbolOverride) setLiveSymbol(targetSym);
+    setCsvError(null);
+    setBriefText('');
+    setBriefSaved(false);
+    setBtCritique('');
+    setIsFetchingLive(true);
+
+    try {
+      const [range, interval] = liveTimeframe.split('/');
+      const res = await fetch(
+        `/api/market/chart?symbol=${encodeURIComponent(targetSym)}&range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`
+      );
+      const data = (await res.json()) as {
+        symbol?: string;
+        candles?: MarketCandle[];
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.candles)) {
+        throw new Error(data.error || `Could not fetch live data for ${targetSym}.`);
+      }
+      setSummary(analyzeMarketData(data.candles, `${data.symbol || targetSym} · Live (${liveTimeframe})`));
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : 'Unable to fetch live market data.');
+    } finally {
+      setIsFetchingLive(false);
+    }
+  };
+
+  const handleRunScanner = async () => {
+    setScannerError(null);
+    setIsScanning(true);
+    try {
+      const res = await fetch(`/api/market/scanner?symbols=${encodeURIComponent(scannerSymbols)}`);
+      const data = (await res.json()) as { rows?: ScannerRow[]; error?: string };
+      if (!res.ok || !Array.isArray(data.rows)) {
+        throw new Error(data.error || 'Scanner could not load tickers.');
+      }
+      setScannerRows(data.rows);
+    } catch (err) {
+      setScannerError(err instanceof Error ? err.message : 'Market scanner unavailable right now.');
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'scanner' && scannerRows.length === 0 && !isScanning) {
+      void handleRunScanner();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -839,7 +1219,10 @@ export function TradingWorkspace() {
 
   const TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Chart & Technicals' },
+    { id: 'scanner', label: 'Live Scanner' },
     { id: 'backtest', label: 'Backtest Lab' },
+    { id: 'options', label: 'Options Lab' },
+    { id: 'montecarlo', label: 'Monte Carlo & Kelly' },
     { id: 'risk', label: 'Position & Risk' },
     { id: 'journal', label: 'Paper Journal' },
     { id: 'watchlist', label: 'Watchlist & Plan' },
@@ -847,18 +1230,18 @@ export function TradingWorkspace() {
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      <div className="space-y-3">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
             Trading & Markets
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Technical analysis, chart screenshot AI reading, strategy backtesting, risk sizing, and trade journaling. Educational research only.
+            Live market quotes, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.
           </p>
         </div>
 
-        {/* 5-Tab Segmented Workspace Switch */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full shrink-0 self-start">
+        {/* 8-Tab Segmented Workspace Switch */}
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -876,37 +1259,93 @@ export function TradingWorkspace() {
         </div>
       </div>
 
-      {/* TAB 1: CHART & TECHNICALS + VISION SCREENSHOT READER */}
+      {/* TAB 1: CHART & TECHNICALS + LIVE MARKET LOOKUP + VISION SCREENSHOT READER */}
       {tab === 'analyzer' && (
         <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Historical OHLCV CSV Data
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Import a CSV exported from TradingView or Yahoo Finance, or test immediately with our sample dataset.
-              </p>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Live Market Chart or Historical CSV Data
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Pull real OHLCV prices for any stock, ETF, or crypto ticker (SPY, NVDA, BTC-USD), or import your own CSV.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadSampleDataset}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Load Sample Dataset
+                </button>
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0">
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Import CSV</span>
+                  <input
+                    type="file"
+                    accept=".csv,.txt"
+                    onChange={handleCsvUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={loadSampleDataset}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleFetchLiveChart();
+              }}
+              className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800"
+            >
+              <input
+                type="text"
+                value={liveSymbol}
+                onChange={(e) => setLiveSymbol(e.target.value.toUpperCase())}
+                placeholder="Ticker (SPY, NVDA, BTC-USD)"
+                aria-label="Live ticker symbol"
+                className="w-40 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono uppercase text-slate-900 dark:text-slate-100"
+              />
+              <select
+                value={liveTimeframe}
+                onChange={(e) => setLiveTimeframe(e.target.value as typeof liveTimeframe)}
+                aria-label="Chart timeframe"
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
-                Load Sample Dataset
+                <option value="5d/15m">5 Days · 15m</option>
+                <option value="1mo/1d">1 Month · Daily</option>
+                <option value="3mo/1d">3 Months · Daily</option>
+                <option value="6mo/1d">6 Months · Daily</option>
+                <option value="1y/1wk">1 Year · Weekly</option>
+              </select>
+              <button
+                type="submit"
+                disabled={isFetchingLive || !liveSymbol.trim()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {isFetchingLive ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Activity className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{isFetchingLive ? 'Loading...' : 'Fetch Live Chart'}</span>
               </button>
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0">
-                <Upload className="w-4 h-4" aria-hidden="true" />
-                <span>Import CSV</span>
-                <input
-                  type="file"
-                  accept=".csv,.txt"
-                  onChange={handleCsvUpload}
-                  className="sr-only"
-                />
-              </label>
-            </div>
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                {['SPY', 'QQQ', 'NVDA', 'AAPL', 'TSLA', 'BTC-USD'].map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    disabled={isFetchingLive}
+                    onClick={() => void handleFetchLiveChart(sym)}
+                    className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400"
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+            </form>
           </div>
 
           {csvError && (
@@ -975,6 +1414,22 @@ export function TradingWorkspace() {
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <div className="inline-flex p-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
+                      {(['candles', 'line'] as const).map((styleOpt) => (
+                        <button
+                          key={styleOpt}
+                          type="button"
+                          onClick={() => setChartStyle(styleOpt)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                            chartStyle === styleOpt
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {styleOpt === 'candles' ? 'Candles' : 'Line'}
+                        </button>
+                      ))}
+                    </div>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
                       <input
                         type="checkbox"
@@ -1002,6 +1457,15 @@ export function TradingWorkspace() {
                       />
                       <span>Bollinger Bands</span>
                     </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={showRsi}
+                        onChange={(e) => setShowRsi(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>RSI (14)</span>
+                    </label>
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     Support: {summary.supportLevels.length ? summary.supportLevels.map((v) => `$${v}`).join(', ') : '—'} · Resistance:{' '}
@@ -1011,9 +1475,11 @@ export function TradingWorkspace() {
 
                 <MarketSvgChart
                   summary={summary}
+                  chartStyle={chartStyle}
                   showSma={showSma}
                   showEma={showEma}
                   showBollinger={showBollinger}
+                  showRsi={showRsi}
                 />
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Structure: <span className="font-medium text-slate-700 dark:text-slate-300">{summary.trendContext}</span> · Range ${summary.lowRange.toFixed(2)} – ${summary.highRange.toFixed(2)}
@@ -1229,24 +1695,157 @@ export function TradingWorkspace() {
         </div>
       )}
 
+      {/* TAB: LIVE MARKET SCANNER */}
+      {tab === 'scanner' && (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Live Multi-Ticker Momentum & Trend Scanner
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Monitor real-time price action, 3-month return, RSI (14), volume ratio, and moving-average structure across up to 10 symbols.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => void handleRunScanner()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{isScanning ? 'Scanning...' : 'Refresh Quotes'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={scannerSymbols}
+                onChange={(e) => setScannerSymbols(e.target.value.toUpperCase())}
+                aria-label="Scanner ticker list"
+                className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono uppercase text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            {scannerError && (
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                {scannerError}
+              </p>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {scannerRows.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                {isScanning ? 'Loading live market quotes...' : 'Click Refresh Quotes to scan your symbols.'}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="text-left font-medium px-4 py-3">Symbol</th>
+                      <th className="text-right font-medium px-3 py-3">Last Price</th>
+                      <th className="text-right font-medium px-3 py-3">Day %</th>
+                      <th className="text-right font-medium px-3 py-3">3M %</th>
+                      <th className="text-right font-medium px-3 py-3">RSI (14)</th>
+                      <th className="text-right font-medium px-3 py-3">Vol Ratio</th>
+                      <th className="text-left font-medium px-3 py-3">Structure</th>
+                      <th className="text-right font-medium px-4 py-3">Chart</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {scannerRows.map((row) => (
+                      <tr key={row.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {row.symbol}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {row.price !== null ? `$${row.price.toFixed(2)}` : '—'}
+                        </td>
+                        <td
+                          className={`px-3 py-3 text-right font-mono tabular-nums font-medium ${
+                            (row.dayChangePct ?? 0) >= 0
+                              ? 'text-green-600 dark:text-green-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {row.dayChangePct !== null
+                            ? `${row.dayChangePct >= 0 ? '+' : ''}${row.dayChangePct.toFixed(2)}%`
+                            : '—'}
+                        </td>
+                        <td
+                          className={`px-3 py-3 text-right font-mono tabular-nums ${
+                            (row.periodChangePct ?? 0) >= 0
+                              ? 'text-green-600 dark:text-green-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {row.periodChangePct !== null
+                            ? `${row.periodChangePct >= 0 ? '+' : ''}${row.periodChangePct.toFixed(2)}%`
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {row.rsi14 !== null ? row.rsi14.toFixed(1) : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {row.volumeRatio !== null ? `${row.volumeRatio}x` : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-400 max-w-xs truncate">
+                          {row.trendContext}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            disabled={!row.ok}
+                            onClick={() => {
+                              setTab('analyzer');
+                              void handleFetchLiveChart(row.symbol);
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Analyze
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* TAB 2: BACKTEST LAB */}
       {tab === 'backtest' && (
         <div className="space-y-6">
           {!summary ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Load historical market data to run a strategy simulation
+                Load market data to run a strategy simulation
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Test rule-based moving average crossovers or RSI mean reversion across your CSV dataset with ATR stops and R-multiple targets.
+                Test moving average crossovers, Bollinger breakouts, or RSI mean reversion across live quotes or CSV datasets with ATR stops and R-multiple targets.
               </p>
-              <button
-                type="button"
-                onClick={loadSampleDataset}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
-              >
-                Load Sample 65-Session Dataset
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleFetchLiveChart('SPY')}
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+                >
+                  Load Live SPY Data
+                </button>
+                <button
+                  type="button"
+                  onClick={loadSampleDataset}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Load Sample 65-Session Dataset
+                </button>
+              </div>
             </div>
           ) : (
             backtestResult && (
@@ -1262,6 +1861,7 @@ export function TradingWorkspace() {
                       <option value="sma-cross">20 / 50 SMA Trend Cross</option>
                       <option value="ema-pullback">9 / 21 EMA Momentum Cross</option>
                       <option value="rsi-reversion">RSI (14) Mean Reversion (&lt;32 / &gt;68)</option>
+                      <option value="bb-breakout">Bollinger Band (20,2) Upper Breakout</option>
                     </select>
                   </label>
 
@@ -1379,6 +1979,72 @@ export function TradingWorkspace() {
                   )}
                 </div>
 
+                {allStrategyComparison.length > 0 && (
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Compare All 4 Rules on {summary.symbolLabel}
+                      </h3>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Click a row to inspect
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                          <tr>
+                            <th className="text-left font-medium px-4 py-2.5">Strategy</th>
+                            <th className="text-right font-medium px-3 py-2.5">Return</th>
+                            <th className="text-right font-medium px-3 py-2.5">Max DD</th>
+                            <th className="text-right font-medium px-3 py-2.5">Win Rate</th>
+                            <th className="text-right font-medium px-3 py-2.5">Profit Factor</th>
+                            <th className="text-right font-medium px-4 py-2.5">Trades</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {allStrategyComparison.map((row) => (
+                            <tr
+                              key={row.id}
+                              onClick={() => setBtStrategy(row.id)}
+                              className={`cursor-pointer transition-colors ${
+                                btStrategy === row.id
+                                  ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                                  : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                              }`}
+                            >
+                              <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                                {row.result.strategyName}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-right font-mono tabular-nums font-medium ${
+                                  row.result.totalReturnPct >= 0
+                                    ? 'text-green-600 dark:text-green-400'
+                                    : 'text-red-600 dark:text-red-400'
+                                }`}
+                              >
+                                {row.result.totalReturnPct >= 0 ? '+' : ''}
+                                {row.result.totalReturnPct.toFixed(2)}%
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums text-red-600 dark:text-red-400">
+                                -{row.result.maxDrawdownPct.toFixed(2)}%
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.result.winRatePct}%
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.result.profitFactor ?? '—'}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.result.tradeCount}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
                 {backtestResult.trades.length > 0 && (
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -1426,6 +2092,395 @@ export function TradingWorkspace() {
               </>
             )
           )}
+        </div>
+      )}
+
+      {/* TAB: OPTIONS LAB (EXPIRATION PAYOFF BUILDER) */}
+      {tab === 'options' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Options Payoff &amp; Strategy Builder
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Model calls, puts, vertical spreads, or iron condors at expiration (1 contract = 100 shares).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                {
+                  label: 'Bull Call Spread',
+                  spot: '595',
+                  legs: [
+                    { type: 'call', side: 'long', strike: 590, premium: 11.5, contracts: 1 },
+                    { type: 'call', side: 'short', strike: 605, premium: 4.8, contracts: 1 },
+                  ] as OptionLegInput[],
+                },
+                {
+                  label: 'Long Call',
+                  spot: '595',
+                  legs: [{ type: 'call', side: 'long', strike: 595, premium: 8.4, contracts: 1 }] as OptionLegInput[],
+                },
+                {
+                  label: 'Long Put Hedge',
+                  spot: '595',
+                  legs: [{ type: 'put', side: 'long', strike: 585, premium: 6.2, contracts: 1 }] as OptionLegInput[],
+                },
+                {
+                  label: 'Iron Condor',
+                  spot: '595',
+                  legs: [
+                    { type: 'put', side: 'long', strike: 570, premium: 1.8, contracts: 1 },
+                    { type: 'put', side: 'short', strike: 580, premium: 3.6, contracts: 1 },
+                    { type: 'call', side: 'short', strike: 610, premium: 3.4, contracts: 1 },
+                    { type: 'call', side: 'long', strike: 620, premium: 1.6, contracts: 1 },
+                  ] as OptionLegInput[],
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setOptSpot(preset.spot);
+                    setOptLegs(preset.legs);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500/60"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-end justify-between gap-3">
+                <label className="block text-xs flex-1">
+                  <span className="text-slate-600 dark:text-slate-400">Underlying Spot Price ($)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={optSpot}
+                    onChange={(e) => setOptSpot(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOptLegs((prev) => [
+                      ...prev,
+                      {
+                        type: 'call',
+                        side: 'long',
+                        strike: Math.round(Number.parseFloat(optSpot) || 100),
+                        premium: 3.5,
+                        contracts: 1,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add Leg</span>
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {optLegs.map((leg, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Leg {idx + 1}
+                      </span>
+                      {optLegs.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setOptLegs((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-xs text-slate-400 hover:text-red-600"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                      <select
+                        value={leg.side}
+                        onChange={(e) =>
+                          setOptLegs((prev) =>
+                            prev.map((l, i) => (i === idx ? { ...l, side: e.target.value as 'long' | 'short' } : l))
+                          )
+                        }
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+                      >
+                        <option value="long">Long</option>
+                        <option value="short">Short</option>
+                      </select>
+                      <select
+                        value={leg.type}
+                        onChange={(e) =>
+                          setOptLegs((prev) =>
+                            prev.map((l, i) => (i === idx ? { ...l, type: e.target.value as 'call' | 'put' } : l))
+                          )
+                        }
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+                      >
+                        <option value="call">Call</option>
+                        <option value="put">Put</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="any"
+                        value={leg.strike}
+                        onChange={(e) =>
+                          setOptLegs((prev) =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, strike: Number.parseFloat(e.target.value) || 0 } : l
+                            )
+                          )
+                        }
+                        placeholder="Strike"
+                        aria-label={`Leg ${idx + 1} strike`}
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-mono"
+                      />
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={leg.premium}
+                        onChange={(e) =>
+                          setOptLegs((prev) =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, premium: Number.parseFloat(e.target.value) || 0 } : l
+                            )
+                          )
+                        }
+                        placeholder="Prem"
+                        aria-label={`Leg ${idx + 1} premium`}
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-mono"
+                      />
+                      <input
+                        type="number"
+                        min="1"
+                        value={leg.contracts}
+                        onChange={(e) =>
+                          setOptLegs((prev) =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, contracts: Math.max(1, Number.parseInt(e.target.value, 10) || 1) } : l
+                            )
+                          )
+                        }
+                        placeholder="Qty"
+                        aria-label={`Leg ${idx + 1} contracts`}
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Net Cash Flow</p>
+                  <p
+                    className={`text-lg font-bold font-mono tabular-nums mt-1 ${
+                      optionsResult.netCashFlow >= 0
+                        ? 'text-green-600 dark:text-green-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {optionsResult.netCashFlow >= 0 ? 'Credit ' : 'Debit '}
+                    ${Math.abs(optionsResult.netCashFlow).toFixed(0)}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Max Profit</p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-green-600 dark:text-green-400 mt-1">
+                    {optionsResult.maxProfit === 'Unlimited'
+                      ? 'Unlimited'
+                      : `$${optionsResult.maxProfit.toLocaleString()}`}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Max Loss</p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-1">
+                    {optionsResult.maxLoss === 'Unlimited'
+                      ? 'Unlimited'
+                      : `$${optionsResult.maxLoss.toLocaleString()}`}
+                  </p>
+                </div>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Breakeven(s)</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                    {optionsResult.breakevens.length
+                      ? optionsResult.breakevens.map((b) => `$${b.toFixed(2)}`).join(', ')
+                      : '—'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Expiration P/L Payoff Curve
+                </h3>
+                <OptionsPayoffSvg
+                  points={optionsResult.points}
+                  spotPrice={Number.parseFloat(optSpot) || 100}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: MONTE CARLO & KELLY RISK SIMULATOR */}
+      {tab === 'montecarlo' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Expectancy &amp; Drawdown Inputs
+            </h2>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Starting Capital ($)</span>
+                <input
+                  type="number"
+                  value={mcCapital}
+                  onChange={(e) => setMcCapital(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Win Rate (%)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="99"
+                  value={mcWinRate}
+                  onChange={(e) => setMcWinRate(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Avg Win (R)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={mcAvgWinR}
+                  onChange={(e) => setMcAvgWinR(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Avg Loss (R)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={mcAvgLossR}
+                  onChange={(e) => setMcAvgLossR(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Risk / Trade (%)</span>
+                <input
+                  type="number"
+                  step="0.25"
+                  value={mcRiskPct}
+                  onChange={(e) => setMcRiskPct(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Trades Ahead</span>
+                <input
+                  type="number"
+                  min="10"
+                  max="200"
+                  value={mcTrades}
+                  onChange={(e) => setMcTrades(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </label>
+            </div>
+            {monteCarloResult.halfKellyPct > 0 && (
+              <button
+                type="button"
+                onClick={() => setMcRiskPct(String(Math.min(10, monteCarloResult.halfKellyPct)))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30"
+              >
+                Apply Half-Kelly Risk ({Math.min(10, monteCarloResult.halfKellyPct)}%)
+              </button>
+            )}
+          </div>
+
+          <div className="lg:col-span-8 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Expectancy / Trade</p>
+                <p
+                  className={`text-xl font-bold font-mono tabular-nums mt-1 ${
+                    monteCarloResult.expectancyR >= 0
+                      ? 'text-green-600 dark:text-green-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {monteCarloResult.expectancyR >= 0 ? '+' : ''}
+                  {monteCarloResult.expectancyR}R
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Half-Kelly Optimal Risk</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
+                  {monteCarloResult.halfKellyPct}%
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Median Ending Equity</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                  ${monteCarloResult.medianEnding.toLocaleString()}
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">90th / 10th Percentile</p>
+                <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  ${Math.round(monteCarloResult.best90th).toLocaleString()} / $
+                  {Math.round(monteCarloResult.worst10th).toLocaleString()}
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Avg Max Drawdown</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-1">
+                  -{monteCarloResult.avgMaxDrawdownPct}%
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">50% Drawdown Risk</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                  {monteCarloResult.ruinProbPct}%
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                36 Simulated Equity Paths
+              </h3>
+              <MonteCarloFanSvg
+                paths={monteCarloResult.paths}
+                startingCapital={Number.parseFloat(mcCapital) || 25000}
+              />
+            </div>
+          </div>
         </div>
       )}
 
@@ -1599,6 +2654,42 @@ export function TradingWorkspace() {
                   {riskNotice && (
                     <span className="text-xs text-green-600 dark:text-green-400">{riskNotice}</span>
                   )}
+                </div>
+
+                {/* 3-Stage Scale-Out Planner */}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    3-Stage Scale-Out Targets (1R / 2R / 3R)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {[1, 2, 3].map((rMult) => {
+                      const entryNum = Number.parseFloat(riskEntry) || 0;
+                      const priceAtR =
+                        riskDirection === 'Long'
+                          ? entryNum + positionResult.riskPerShare * rMult
+                          : Math.max(0.01, entryNum - positionResult.riskPerShare * rMult);
+                      const thirdShares = Math.round((positionResult.shares / 3) * 100) / 100;
+                      const profitAtStage = Number(
+                        (thirdShares * positionResult.riskPerShare * rMult).toFixed(2)
+                      );
+                      return (
+                        <div
+                          key={rMult}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3"
+                        >
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Trim 1/3 at {rMult}R ({thirdShares} units)
+                          </p>
+                          <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                            ${priceAtR.toFixed(2)}
+                          </p>
+                          <p className="text-xs font-mono tabular-nums text-green-600 dark:text-green-400">
+                            +${profitAtStage.toFixed(2)} locked
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}

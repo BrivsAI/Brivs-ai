@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   CheckSquare,
+  Copy,
   Download,
   Loader2,
   MessageSquare,
   Monitor,
   Play,
+  Send,
   ShieldCheck,
   Square,
   Terminal,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
+import { MarkdownContent } from './MarkdownContent';
 
 interface ScreenAnalysisResult {
   summary: string;
@@ -22,6 +26,15 @@ interface ScreenAnalysisResult {
   workflowTitle: string;
   workflowSteps: string[];
   capturedAtLabel: string;
+}
+
+interface FrameHistoryEntry {
+  id: string;
+  previewUrl: string;
+  base64: string;
+  mimeType: string;
+  analysis: ScreenAnalysisResult;
+  followUps: Array<{ q: string; a: string }>;
 }
 
 const LOCAL_BRIDGE_STARTER = `#!/usr/bin/env node
@@ -109,6 +122,14 @@ export function CopilotWorkspace() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<ScreenAnalysisResult | null>(null);
   const [lastPreviewUrl, setLastPreviewUrl] = useState<string | null>(null);
+  const [lastImagePayload, setLastImagePayload] = useState<{ base64: string; mimeType: string } | null>(null);
+  const [frameHistory, setFrameHistory] = useState<FrameHistoryEntry[]>([]);
+  const [activeFrameId, setActiveFrameId] = useState<string | null>(null);
+  const [checkedActions, setCheckedActions] = useState<Record<number, boolean>>({});
+  const [followUpInput, setFollowUpInput] = useState('');
+  const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
+  const [followUps, setFollowUps] = useState<Array<{ q: string; a: string }>>([]);
+  const [copiedBridge, setCopiedBridge] = useState(false);
 
   const [bridgeCheckResult, setBridgeCheckResult] = useState<string | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
@@ -160,7 +181,7 @@ export function CopilotWorkspace() {
           throw new Error(data.error || 'Could not analyze screen frame.');
         }
 
-        setAnalysis({
+        const nextResult: ScreenAnalysisResult = {
           summary: data.summary || 'Screen snapshot analyzed.',
           observations: Array.isArray(data.observations) ? data.observations : [],
           nextActions: Array.isArray(data.nextActions) ? data.nextActions : [],
@@ -171,7 +192,27 @@ export function CopilotWorkspace() {
             minute: '2-digit',
             second: '2-digit',
           }),
-        });
+        };
+
+        const frameId = `frame_${Date.now()}`;
+        setAnalysis(nextResult);
+        setLastImagePayload({ base64, mimeType });
+        setCheckedActions({});
+        setFollowUps([]);
+        setActiveFrameId(frameId);
+        setFrameHistory((prev) =>
+          [
+            {
+              id: frameId,
+              previewUrl,
+              base64,
+              mimeType,
+              analysis: nextResult,
+              followUps: [],
+            },
+            ...prev,
+          ].slice(0, 5)
+        );
 
         await incrementUsage('analysis');
       } catch (err) {
@@ -183,6 +224,54 @@ export function CopilotWorkspace() {
     },
     [focusMode, goal, incrementUsage, isAnalyzing]
   );
+
+  const handleSelectHistoryFrame = (entry: FrameHistoryEntry) => {
+    stopScreenShare();
+    setActiveFrameId(entry.id);
+    setLastPreviewUrl(entry.previewUrl);
+    setLastImagePayload({ base64: entry.base64, mimeType: entry.mimeType });
+    setAnalysis(entry.analysis);
+    setFollowUps(entry.followUps);
+    setCheckedActions({});
+    setErrorMsg(null);
+  };
+
+  const handleFollowUpQuestion = async (questionOverride?: string) => {
+    const q = (questionOverride ?? followUpInput).trim();
+    if (!q || !analysis || isAskingFollowUp) return;
+    setErrorMsg(null);
+    setIsAskingFollowUp(true);
+    if (!questionOverride) setFollowUpInput('');
+
+    try {
+      const res = await authFetch('/api/ai/screen-followup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: lastImagePayload?.base64,
+          mimeType: lastImagePayload?.mimeType,
+          question: q,
+          priorSummary: analysis.summary,
+          goal,
+        }),
+      });
+      const data = (await res.json()) as { answer?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not answer screen question.');
+      const answerText = data.answer || 'No details returned.';
+      const nextFollowUps = [...followUps, { q, a: answerText }];
+      setFollowUps(nextFollowUps);
+      if (activeFrameId) {
+        setFrameHistory((prev) =>
+          prev.map((f) => (f.id === activeFrameId ? { ...f, followUps: nextFollowUps } : f))
+        );
+      }
+      await incrementUsage('analysis');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not answer follow-up.');
+    } finally {
+      setIsAskingFollowUp(false);
+    }
+  };
 
   const handleScreenshotFile = useCallback(
     (file: File) => {
@@ -460,7 +549,15 @@ export function CopilotWorkspace() {
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden aspect-video flex items-center justify-center">
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleScreenshotFile(file);
+              }}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden aspect-video flex items-center justify-center"
+            >
               {isSharing ? (
                 <video
                   ref={videoRef}
@@ -482,11 +579,39 @@ export function CopilotWorkspace() {
                     Nothing shared yet
                   </p>
                   <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                    Click Share Screen / Tab (works on full browser tabs like your Render site), or press Ctrl+V / click Upload Screenshot anywhere here to analyze a snapshot instantly.
+                    Click Share Screen / Tab, drag and drop a screenshot here, or press Ctrl+V to inspect any screen or chart immediately.
                   </p>
                 </div>
               )}
             </div>
+
+            {frameHistory.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Recent Captures ({frameHistory.length}/5)
+                </span>
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {frameHistory.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => handleSelectHistoryFrame(entry)}
+                      className={`shrink-0 rounded-lg border overflow-hidden w-24 h-14 bg-slate-950 transition-colors ${
+                        activeFrameId === entry.id
+                          ? 'border-blue-600 ring-1 ring-blue-600'
+                          : 'border-slate-200 dark:border-slate-800 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={entry.previewUrl}
+                        alt={`Capture at ${entry.analysis.capturedAtLabel}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="space-y-1.5">
@@ -594,13 +719,103 @@ export function CopilotWorkspace() {
                     <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                       Recommended Next Steps
                     </h3>
-                    <ol className="list-decimal pl-5 space-y-1.5 text-sm text-slate-800 dark:text-slate-200">
-                      {analysis.nextActions.map((act, idx) => (
-                        <li key={idx}>{act}</li>
-                      ))}
-                    </ol>
+                    <div className="space-y-1.5">
+                      {analysis.nextActions.map((act, idx) => {
+                        const done = Boolean(checkedActions[idx]);
+                        return (
+                          <label
+                            key={idx}
+                            className="flex items-start gap-2.5 text-sm text-slate-800 dark:text-slate-200 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={done}
+                              onChange={(e) =>
+                                setCheckedActions((prev) => ({ ...prev, [idx]: e.target.checked }))
+                              }
+                              className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                            />
+                            <span className={done ? 'line-through text-slate-400 dark:text-slate-500' : ''}>
+                              {act}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
+
+                {/* Interactive Follow-Up Q&A on Active Frame */}
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Ask Copilot About This Screen
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'What should I click next?',
+                      'Spot any risks or errors',
+                      'Draft a reply for this screen',
+                    ].map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        disabled={isAskingFollowUp}
+                        onClick={() => void handleFollowUpQuestion(chip)}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+
+                  {followUps.length > 0 && (
+                    <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                      {followUps.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5"
+                        >
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Q: {item.q}
+                          </p>
+                          <MarkdownContent content={item.a} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={followUpInput}
+                      onChange={(e) => setFollowUpInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleFollowUpQuestion();
+                        }
+                      }}
+                      placeholder="Ask a follow-up about what is on screen..."
+                      className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={isAskingFollowUp || !followUpInput.trim()}
+                      onClick={() => void handleFollowUpQuestion()}
+                      aria-label="Send screen question"
+                      className="inline-flex items-center justify-center h-8 w-8 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 shrink-0"
+                    >
+                      {isAskingFollowUp ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
 
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2">
                   <button
@@ -688,6 +903,23 @@ export function CopilotWorkspace() {
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Download brivs-desktop-bridge.mjs</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(LOCAL_BRIDGE_STARTER).then(() => {
+                      setCopiedBridge(true);
+                      setTimeout(() => setCopiedBridge(false), 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {copiedBridge ? (
+                    <Check className="w-3.5 h-3.5 text-green-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedBridge ? 'Copied Script' : 'Copy Script'}</span>
                 </button>
                 <button
                   type="button"

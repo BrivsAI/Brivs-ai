@@ -17,6 +17,15 @@ export type SubscriptionStatus = 'trial' | 'active' | 'pending';
 
 export const VENMO_HANDLE = 'Brivs44';
 export const ADMIN_EMAIL = 'azelaicacid14@gmail.com';
+export const FEEDBACK_EMAIL = 'brivs-ai@foundable.app';
+export const PROVISIONAL_PASS_HOURS = 24;
+
+export function buildFeedbackMailto(subject = 'BRIVS AI Feedback', body = ''): string {
+  const params = new URLSearchParams();
+  if (subject.trim()) params.set('subject', subject.trim());
+  if (body.trim()) params.set('body', body.trim());
+  return `mailto:${FEEDBACK_EMAIL}?${params.toString()}`;
+}
 
 export interface PlanDefinition {
   tier: PlanTier;

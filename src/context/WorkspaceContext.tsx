@@ -16,12 +16,14 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, signInWithGoogle, signOutAccount } from '../firebase';
+import { authFetch } from '../utils/apiClient';
 import {
   ADMIN_EMAIL,
   generateAccessCode,
   hashAccessCode,
   maskAccessCode,
   PLAN_CATALOG,
+  PROVISIONAL_PASS_HOURS,
   type PaidPlanTier,
   type PlanTier,
   sanitizeText,
@@ -189,6 +191,9 @@ interface WorkspaceContextValue {
   pendingImagePrompt: string | null;
   setPendingImagePrompt: (prompt: string | null) => void;
   launchImageWithPrompt: (prompt: string) => void;
+  pendingResearchTopic: string | null;
+  setPendingResearchTopic: (topic: string | null) => void;
+  launchResearchWithTopic: (topic: string) => void;
 
   personalProfile: PersonalAiProfile;
   updatePersonalProfile: (next: PersonalAiProfile) => void;
@@ -213,18 +218,19 @@ interface WorkspaceContextValue {
   incrementUsage: (kind: 'message' | 'analysis') => Promise<void>;
 
   myPaymentRequests: PaymentRequestItem[];
+  hasProvisionalPassActive: boolean;
   submitVenmoPaymentRequest: (
     plan: PaidPlanTier,
     venmoHandle: string,
     referenceCode: string
-  ) => Promise<void>;
+  ) => Promise<{ requestId: string; provisionalUnlocked: boolean; notifiedChannels: string[] }>;
   redeemAccessCode: (rawCode: string) => Promise<{ plan: PaidPlanTier }>;
 
   adminPaymentRequests: PaymentRequestItem[];
   adminAccessCodes: AccessCodeItem[];
   loadAdminConsoleData: () => Promise<void>;
   adminApprovePayment: (request: PaymentRequestItem) => Promise<void>;
-  adminDeclinePayment: (requestId: string) => Promise<void>;
+  adminDeclinePayment: (request: PaymentRequestItem) => Promise<void>;
   adminGenerateAccessCodes: (
     plan: PaidPlanTier,
     source: 'fourthwall' | 'venmo' | 'gift',
@@ -286,6 +292,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [pendingMakeIdea, setPendingMakeIdea] = useState<string | null>(null);
   const [pendingImagePrompt, setPendingImagePrompt] = useState<string | null>(null);
+  const [pendingResearchTopic, setPendingResearchTopic] = useState<string | null>(null);
   const [personalProfile, setPersonalProfile] = useState<PersonalAiProfile>(() => loadPersonalProfile());
   const [personalizeOpen, setPersonalizeOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -296,6 +303,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<'light' | 'dark'>(initialLocal.theme);
   const [plan, setPlanState] = useState<PlanTier>('Free');
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus>('trial');
+  const [hasClaimedProvisionalPass, setHasClaimedProvisionalPass] = useState<boolean>(false);
+  const [hasProvisionalPassActive, setHasProvisionalPassActive] = useState<boolean>(false);
   const [messagesUsed, setMessagesUsed] = useState<number>(initialLocal.messagesUsed);
   const [analysesUsed, setAnalysesUsed] = useState<number>(initialLocal.analysesUsed);
   const [myPaymentRequests, setMyPaymentRequests] = useState<PaymentRequestItem[]>([]);
@@ -417,6 +426,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.GET, `users/${uid}`);
       }
 
+      let profileData: Record<string, unknown> | null = null;
       if (!userSnap.exists()) {
         const displayName = sanitizeText(signedInUser.displayName || 'Brivs Member', 120);
         const email = sanitizeText(signedInUser.email || 'user@example.com', 200);
@@ -437,38 +447,27 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           });
           setPlanState(initialPlan);
           setSubscriptionStatus(initialStatus);
+          setHasClaimedProvisionalPass(false);
+          setHasProvisionalPassActive(false);
           setMessagesUsed(0);
           setAnalysesUsed(0);
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
         }
       } else {
-        const profile = userSnap.data();
-        if (isAdminAccount) {
-          setPlanState('Ultimate');
-          setSubscriptionStatus('active');
-        } else if (
-          profile.subscriptionStatus === 'active' &&
-          profile.plan &&
-          PLAN_CATALOG.some((p) => p.tier === profile.plan)
-        ) {
-          setPlanState(profile.plan as PlanTier);
-          setSubscriptionStatus('active');
-        } else {
-          setPlanState('Free');
-          setSubscriptionStatus(
-            profile.subscriptionStatus === 'pending' ? 'pending' : 'trial'
-          );
+        profileData = userSnap.data() as Record<string, unknown>;
+        setHasClaimedProvisionalPass(Boolean(profileData.pendingRequestId));
+        if (profileData.theme === 'dark' || profileData.theme === 'light') {
+          setTheme(profileData.theme);
         }
-
-        if (profile.theme === 'dark' || profile.theme === 'light') {
-          setTheme(profile.theme);
-        }
-        if (typeof profile.messagesUsed === 'number') setMessagesUsed(profile.messagesUsed);
-        if (typeof profile.analysesUsed === 'number') setAnalysesUsed(profile.analysesUsed);
+        if (typeof profileData.messagesUsed === 'number') setMessagesUsed(profileData.messagesUsed);
+        if (typeof profileData.analysesUsed === 'number') setAnalysesUsed(profileData.analysesUsed);
       }
 
-      // Load user's Venmo payment requests
+      // Load user's Venmo payment requests and resolve active vs 24h provisional pass status
+      let loadedRequests: PaymentRequestItem[] = [];
+      let activePendingCreatedAtMs: number | null = null;
+      let activePendingStatus: string | undefined;
       try {
         const myReqQ = query(
           collection(db, 'paymentRequests'),
@@ -477,26 +476,66 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           limit(10)
         );
         const myReqSnap = await getDocs(myReqQ);
-        setMyPaymentRequests(
-          myReqSnap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              ownerId: String(data.ownerId || ''),
-              userEmail: String(data.userEmail || ''),
-              userName: String(data.userName || ''),
-              plan: (data.plan as PaidPlanTier) || 'Starter',
-              amountUsd: Number(data.amountUsd || 0),
-              paymentMethod: 'venmo',
-              venmoHandle: String(data.venmoHandle || ''),
-              referenceCode: String(data.referenceCode || ''),
-              status: (data.status as PaymentRequestItem['status']) || 'pending',
-              createdAtLabel: 'Submitted',
-            };
-          })
-        );
+        const pendingIdFromProfile =
+          profileData && typeof profileData.pendingRequestId === 'string'
+            ? profileData.pendingRequestId
+            : undefined;
+        loadedRequests = myReqSnap.docs.map((d) => {
+          const data = d.data();
+          if (pendingIdFromProfile && d.id === pendingIdFromProfile) {
+            activePendingStatus = String(data.status || '');
+            const ts = data.createdAt as { toMillis?: () => number } | undefined;
+            if (ts && typeof ts.toMillis === 'function') {
+              activePendingCreatedAtMs = ts.toMillis();
+            }
+          }
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || ''),
+            userEmail: String(data.userEmail || ''),
+            userName: String(data.userName || ''),
+            plan: (data.plan as PaidPlanTier) || 'Starter',
+            amountUsd: Number(data.amountUsd || 0),
+            paymentMethod: 'venmo',
+            venmoHandle: String(data.venmoHandle || ''),
+            referenceCode: String(data.referenceCode || ''),
+            status: (data.status as PaymentRequestItem['status']) || 'pending',
+            createdAtLabel: 'Submitted',
+          };
+        });
+        setMyPaymentRequests(loadedRequests);
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, 'paymentRequests');
+      }
+
+      if (profileData) {
+        const profPlan = typeof profileData.plan === 'string' ? profileData.plan : 'Free';
+        const profSub = typeof profileData.subscriptionStatus === 'string' ? profileData.subscriptionStatus : 'trial';
+        const isValidPaid = PLAN_CATALOG.some((p) => p.tier === profPlan);
+
+        if (isAdminAccount) {
+          setPlanState('Ultimate');
+          setSubscriptionStatus('active');
+          setHasProvisionalPassActive(false);
+        } else if (profSub === 'active' && isValidPaid) {
+          setPlanState(profPlan as PlanTier);
+          setSubscriptionStatus('active');
+          setHasProvisionalPassActive(false);
+        } else if (
+          profSub === 'pending' &&
+          isValidPaid &&
+          activePendingStatus === 'pending' &&
+          activePendingCreatedAtMs !== null &&
+          Date.now() - activePendingCreatedAtMs <= PROVISIONAL_PASS_HOURS * 60 * 60 * 1000
+        ) {
+          setPlanState(profPlan as PlanTier);
+          setSubscriptionStatus('pending');
+          setHasProvisionalPassActive(true);
+        } else {
+          setPlanState('Free');
+          setSubscriptionStatus(profSub === 'pending' ? 'pending' : 'trial');
+          setHasProvisionalPassActive(false);
+        }
       }
 
       // Load conversations
@@ -671,6 +710,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const local = loadLocalSnapshot();
     setPlanState('Free');
     setSubscriptionStatus('trial');
+    setHasClaimedProvisionalPass(false);
+    setHasProvisionalPassActive(false);
     setMyPaymentRequests([]);
     setAdminPaymentRequests([]);
     setAdminAccessCodes([]);
@@ -708,7 +749,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     targetPlan: PaidPlanTier,
     venmoHandle: string,
     referenceCode: string
-  ) => {
+  ): Promise<{ requestId: string; provisionalUnlocked: boolean; notifiedChannels: string[] }> => {
     if (!user || !user.emailVerified) {
       throw new Error('Please sign in with Google first so we know which account to activate.');
     }
@@ -723,21 +764,44 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
     const reqId = makeId('pay');
     const cleanRef = sanitizeText(referenceCode.toUpperCase(), 32);
+    const formattedHandle = `@${cleanHandle}`;
+    const canGrantProvisional =
+      !isAdmin && !hasClaimedProvisionalPass && subscriptionStatus === 'trial';
 
     try {
-      await setDoc(doc(db, 'paymentRequests', reqId), {
+      const reqRef = doc(db, 'paymentRequests', reqId);
+      const requestPayload = {
         ownerId: user.uid,
         userEmail: sanitizeText(user.email || 'user@example.com', 200),
         userName: sanitizeText(user.displayName || 'BRIVS Member', 120),
         plan: targetPlan,
         amountUsd: planDef.priceUsd,
-        paymentMethod: 'venmo',
-        venmoHandle: `@${cleanHandle}`,
+        paymentMethod: 'venmo' as const,
+        venmoHandle: formattedHandle,
         referenceCode: cleanRef,
-        status: 'pending',
+        status: 'pending' as const,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+
+      if (canGrantProvisional) {
+        const batch = writeBatch(db);
+        batch.set(reqRef, requestPayload);
+        batch.update(doc(db, 'users', user.uid), {
+          plan: targetPlan,
+          subscriptionStatus: 'pending',
+          pendingRequestId: reqId,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setPlanState(targetPlan);
+        setSubscriptionStatus('pending');
+        setHasClaimedProvisionalPass(true);
+        setHasProvisionalPassActive(true);
+      } else {
+        await setDoc(reqRef, requestPayload);
+      }
+
       setMyPaymentRequests((prev) => [
         {
           id: reqId,
@@ -747,13 +811,44 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           plan: targetPlan,
           amountUsd: planDef.priceUsd,
           paymentMethod: 'venmo',
-          venmoHandle: `@${cleanHandle}`,
+          venmoHandle: formattedHandle,
           referenceCode: cleanRef,
           status: 'pending',
           createdAtLabel: 'Just now',
         },
         ...prev,
       ]);
+
+      // Notify creator immediately via backend webhook/email if configured
+      let notifiedChannels: string[] = [];
+      try {
+        const notifyRes = await authFetch('/api/billing/notify-venmo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestId: reqId,
+            plan: targetPlan,
+            amountUsd: planDef.priceUsd,
+            venmoHandle: formattedHandle,
+            referenceCode: cleanRef,
+            provisionalActive: canGrantProvisional,
+          }),
+        });
+        if (notifyRes.ok) {
+          const data = (await notifyRes.json()) as { notifiedChannels?: string[] };
+          if (Array.isArray(data.notifiedChannels)) {
+            notifiedChannels = data.notifiedChannels;
+          }
+        }
+      } catch {
+        // Non-blocking creator alert
+      }
+
+      return {
+        requestId: reqId,
+        provisionalUnlocked: canGrantProvisional,
+        notifiedChannels,
+      };
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `paymentRequests/${reqId}`);
     }
@@ -835,18 +930,25 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const adminDeclinePayment = async (requestId: string) => {
+  const adminDeclinePayment = async (request: PaymentRequestItem) => {
     if (!isAdmin) return;
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'paymentRequests', request.id), {
+      status: 'declined',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', request.ownerId), {
+      plan: 'Free',
+      subscriptionStatus: 'trial',
+      updatedAt: serverTimestamp(),
+    });
     try {
-      await updateDoc(doc(db, 'paymentRequests', requestId), {
-        status: 'declined',
-        updatedAt: serverTimestamp(),
-      });
+      await batch.commit();
       setAdminPaymentRequests((prev) =>
-        prev.map((r) => (r.id === requestId ? { ...r, status: 'declined' } : r))
+        prev.map((r) => (r.id === request.id ? { ...r, status: 'declined' } : r))
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `paymentRequests/${requestId}`);
+      handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${request.id}`);
     }
   };
 
@@ -919,6 +1021,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const launchImageWithPrompt = (prompt: string) => {
     setPendingImagePrompt(prompt);
     setActiveView('images');
+  };
+
+  const launchResearchWithTopic = (topic: string) => {
+    setPendingResearchTopic(topic);
+    setActiveView('research');
   };
 
   const updatePersonalProfile = (next: PersonalAiProfile) => {
@@ -1191,6 +1298,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         pendingImagePrompt,
         setPendingImagePrompt,
         launchImageWithPrompt,
+        pendingResearchTopic,
+        setPendingResearchTopic,
+        launchResearchWithTopic,
         personalProfile,
         updatePersonalProfile,
         personalizeOpen,
@@ -1210,6 +1320,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         analysesUsed,
         incrementUsage,
         myPaymentRequests,
+        hasProvisionalPassActive,
         submitVenmoPaymentRequest,
         redeemAccessCode,
         adminPaymentRequests,

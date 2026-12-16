@@ -17,6 +17,7 @@ export const TIER_LIMITS: Record<EffectiveTier, TierLimits> = {
 };
 
 export const ADMIN_EMAIL = 'azelaicacid14@gmail.com';
+export const PROVISIONAL_PASS_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function resolveEffectiveTier(params: {
   isAuthenticated: boolean;
@@ -24,6 +25,9 @@ export function resolveEffectiveTier(params: {
   emailVerified?: boolean;
   plan?: string;
   subscriptionStatus?: string;
+  pendingRequestStatus?: string;
+  pendingCreatedAtMs?: number;
+  now?: number;
 }): EffectiveTier {
   if (!params.isAuthenticated) {
     return 'Guest';
@@ -35,11 +39,27 @@ export function resolveEffectiveTier(params: {
   ) {
     return 'Admin';
   }
-  if (params.subscriptionStatus === 'active') {
-    if (params.plan === 'Starter' || params.plan === 'Pro' || params.plan === 'Ultimate') {
-      return params.plan;
+  const isPaidPlan =
+    params.plan === 'Starter' || params.plan === 'Pro' || params.plan === 'Ultimate';
+
+  if (params.subscriptionStatus === 'active' && isPaidPlan) {
+    return params.plan as EffectiveTier;
+  }
+
+  if (
+    params.subscriptionStatus === 'pending' &&
+    params.pendingRequestStatus === 'pending' &&
+    isPaidPlan &&
+    typeof params.pendingCreatedAtMs === 'number' &&
+    Number.isFinite(params.pendingCreatedAtMs)
+  ) {
+    const now = params.now ?? Date.now();
+    const ageMs = now - params.pendingCreatedAtMs;
+    if (ageMs >= -60_000 && ageMs <= PROVISIONAL_PASS_WINDOW_MS) {
+      return params.plan as EffectiveTier;
     }
   }
+
   return 'Free';
 }
 

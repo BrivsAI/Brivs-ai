@@ -9,10 +9,12 @@ import {
   calculatePositionSize,
   calculateRSI,
   calculateSMA,
+  computeOptionsPayoff,
   exportTradesToCsv,
   parseMarketCsv,
   runStrategyBacktest,
   SAMPLE_MARKET_CSV,
+  simulateMonteCarloEquity,
 } from './tradingEngine';
 
 test('parseMarketCsv parses sample dataset in chronological order', () => {
@@ -178,4 +180,42 @@ test('runStrategyBacktest simulates trades and equity curve on sample CSV', () =
   });
   assert.equal(emaRes.equityCurve.length, candles.length - 1);
   assert.ok(emaRes.endingEquity > 0);
+
+  const bbRes = runStrategyBacktest(candles, {
+    strategy: 'bb-breakout',
+    initialCapital: 10000,
+    stopAtrMult: 1.5,
+    takeProfitR: 2,
+  });
+  assert.equal(bbRes.equityCurve.length, candles.length - 1);
+  assert.ok(bbRes.endingEquity > 0);
+});
+
+test('computeOptionsPayoff evaluates bull call spread bounds and breakeven accurately', () => {
+  const res = computeOptionsPayoff(100, [
+    { type: 'call', side: 'long', strike: 100, premium: 4, contracts: 1 },
+    { type: 'call', side: 'short', strike: 110, premium: 1.5, contracts: 1 },
+  ]);
+  assert.equal(res.netCashFlow, -250);
+  assert.equal(res.maxLoss, -250);
+  assert.equal(res.maxProfit, 750);
+  assert.equal(res.breakevens.length, 1);
+  assert.ok(Math.abs(res.breakevens[0] - 102.5) < 0.35);
+});
+
+test('simulateMonteCarloEquity computes positive expectancy, half-Kelly, and simulation paths', () => {
+  const sim = simulateMonteCarloEquity({
+    startingCapital: 25000,
+    winRatePct: 52,
+    avgWinR: 2.0,
+    avgLossR: 1.0,
+    riskPerTradePct: 1.0,
+    tradesCount: 60,
+  });
+  assert.ok(sim.expectancyR > 0);
+  assert.ok(sim.halfKellyPct > 5);
+  assert.equal(sim.paths.length, 36);
+  assert.equal(sim.paths[0].length, 61);
+  assert.ok(sim.best90th >= sim.medianEnding);
+  assert.ok(sim.medianEnding >= sim.worst10th);
 });

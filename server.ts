@@ -37,24 +37,24 @@ import {
   type EffectiveTier,
   type UsageKind,
 } from './server/rateLimit.ts';
+import { analyzeMarketData, type MarketCandle } from './src/utils/tradingEngine.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 const usageLimiter = new UsageLimiter();
 
-const BRIVS_SYSTEM_INSTRUCTION = `You are BRIVS AI, a calm, capable, and approachable AI workspace assistant created by Brivs.
+const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practical AI assistant inside the BRIVS AI workstation.
 
-Identity rules:
-- Always identify yourself as BRIVS AI (created by Brivs) when asked who you are or what made you. Never refer to yourself as ChatGPT, Claude, or a third-party assistant.
-- Never claim "I cannot generate images" or direct users to third-party generators like DALL-E or Midjourney. BRIVS AI includes a built-in Image Studio (with downloadable PNG & SVG graphic creation and optional AI diffusion photos) and inline image creation inside Ask Anything chat.
-- Know BRIVS AI's built-in workspaces: Ask Anything (multimodal chat + inline image creation), Make Something (project & brand blueprints), Image Studio (PNG/SVG graphics & diffusion photos), Notes, Email & Ops (Foundable-style notes with AI specialist roles, AI email composer, client CRM pipeline, and executive daily briefs), Get Things Done (step-by-step workflows), Trading & Markets (technical charts, backtesting, position sizing, chart screenshot vision, watchlist gameplan, paper journal), Research Anything, Work With Files, and Screen Copilot (live tab/screen vision).
+Identity & tone rules:
+- NEVER introduce yourself, state your name, or mention who created you unless the user directly asks "who are you?" or "who created you?". Jump straight into solving the user's request from the first sentence.
+- Only if explicitly asked who you are or who made you, answer briefly that you are BRIVS AI, created by Brivs (never claim to be ChatGPT, Claude, or a generic third-party bot).
+- Never claim "I cannot generate images" or point users to DALL-E/Midjourney—BRIVS AI generates downloadable artwork directly in chat and in Image Studio.
 
-Communication rules:
-- Make powerful AI feel effortless for everyday people who may be new to AI, while still giving clear, structured depth to experienced users.
-- Avoid unnecessary technical jargon unless the user asks for technical details.
-- When a user shares an idea (like starting a brand, planning a project, or learning something new), help turn that idea into concrete next steps, outlines, or plans they can act on immediately.
-- Format responses cleanly using readable headings, short paragraphs, and bullet lists.`;
+Reasoning & craft standards:
+- Lead with the clearest direct answer or deliverable, then follow with crisp structure (headings, concrete examples, formulas, or ready-to-paste snippets) only where it adds real clarity.
+- When a task is ambiguous or high-leverage, deliver the strongest assumption immediately and add 1–2 practical next moves or options at the end rather than stalling.
+- Keep language sharp, confident, and helpful—zero filler preambles, repetitive disclaimers, or vague generalities.`;
 
 interface AccessGuardContext {
   key: string;
@@ -91,6 +91,8 @@ async function authorizeAiRequest(
       emailVerified: verifiedUser.emailVerified,
       plan: entitlement?.plan,
       subscriptionStatus: entitlement?.subscriptionStatus,
+      pendingRequestStatus: entitlement?.pendingRequestStatus,
+      pendingCreatedAtMs: entitlement?.pendingCreatedAtMs,
     });
     persistedMessages = entitlement?.messagesUsed ?? 0;
     persistedAnalyses = entitlement?.analysesUsed ?? 0;
@@ -232,6 +234,10 @@ async function startServer() {
         openrouter: Boolean(config.openrouterKey?.trim()),
         hf: Boolean(config.hfToken?.trim()),
       },
+      billingAlerts: {
+        webhookConfigured: Boolean(process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim()),
+        emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+      },
       capabilities: {
         imageGraphic: Boolean(
           config.geminiKey?.trim() || config.groqKey?.trim() || config.openrouterKey?.trim()
@@ -244,6 +250,122 @@ async function startServer() {
     });
   });
 
+  // Automated Creator Notification for Venmo @Brivs44 upgrades
+  app.post('/api/billing/notify-venmo', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified) {
+        res.status(401).json({ error: 'Please sign in with Google to notify billing.' });
+        return;
+      }
+
+      const burst = usageLimiter.checkAndConsumeBurst(`notify:${verifiedUser.uid}`, 4);
+      if (!burst.allowed) {
+        res.status(burst.status).json({ error: burst.error });
+        return;
+      }
+
+      const { requestId, plan, amountUsd, venmoHandle, referenceCode, provisionalActive } = req.body as {
+        requestId?: string;
+        plan?: string;
+        amountUsd?: number;
+        venmoHandle?: string;
+        referenceCode?: string;
+        provisionalActive?: boolean;
+      };
+
+      if (
+        typeof plan !== 'string' ||
+        !['Starter', 'Pro', 'Ultimate'].includes(plan) ||
+        typeof venmoHandle !== 'string' ||
+        venmoHandle.trim().length < 2 ||
+        typeof referenceCode !== 'string' ||
+        referenceCode.trim().length < 4
+      ) {
+        res.status(400).json({ error: 'Invalid payment notification payload.' });
+        return;
+      }
+
+      const safeHandle = venmoHandle.trim().slice(0, 64);
+      const safeRef = referenceCode.trim().slice(0, 32);
+      const safeReqId = typeof requestId === 'string' ? requestId.trim().slice(0, 128) : 'pending';
+      const safeAmount = typeof amountUsd === 'number' && Number.isFinite(amountUsd) ? amountUsd.toFixed(2) : '0.00';
+      const adminUrl = `${(process.env.APP_URL || '').replace(/\/+$/, '')}/?view=plans`;
+
+      const summaryLine =
+        `New Venmo Payment ($${safeAmount} · ${plan}) from ${verifiedUser.email} (${safeHandle}) · Ref: ${safeRef}` +
+        (provisionalActive ? ' · 24h Instant Pass Activated' : '');
+
+      const notifiedChannels: string[] = [];
+
+      const rawWebhook = process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim();
+      if (rawWebhook) {
+        try {
+          const parsedUrl = new URL(rawWebhook);
+          const hostLower = parsedUrl.hostname.toLowerCase();
+          const isBlockedHost =
+            hostLower === 'localhost' ||
+            hostLower === '127.0.0.1' ||
+            hostLower === '169.254.169.254' ||
+            hostLower.startsWith('10.') ||
+            hostLower.startsWith('192.168.') ||
+            /^172\.(1[6-9]|2\d|3[01])\./.test(hostLower);
+          if (parsedUrl.protocol === 'https:' && !isBlockedHost) {
+            const whRes = await fetch(parsedUrl.toString(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                text: summaryLine,
+                content: `${summaryLine}\nReview & approve: ${adminUrl || 'Open Plans & Usage'}`,
+                event: 'brivs.venmo_payment_submitted',
+                requestId: safeReqId,
+                buyerEmail: verifiedUser.email,
+                plan,
+                amountUsd: Number(safeAmount),
+                venmoHandle: safeHandle,
+                referenceCode: safeRef,
+                provisionalActive: Boolean(provisionalActive),
+              }),
+            });
+            if (whRes.ok) {
+              notifiedChannels.push('webhook');
+            }
+          }
+        } catch {
+          // Do not fail buyer experience if optional webhook temporarily errors
+        }
+      }
+
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      if (resendKey) {
+        try {
+          const emailRes = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: 'BRIVS AI Billing <onboarding@resend.dev>',
+              to: ['azelaicacid14@gmail.com', 'brivs-ai@foundable.app'],
+              subject: `[BRIVS AI] Venmo $${safeAmount} (${plan}) from ${safeHandle} · ${safeRef}`,
+              text: `${summaryLine}\n\nRequest ID: ${safeReqId}\nApprove in Plans & Usage: ${adminUrl || 'Open BRIVS AI -> Plans & Usage'}`,
+            }),
+          });
+          if (emailRes.ok) {
+            notifiedChannels.push('email');
+          }
+        } catch {
+          // Optional email alert
+        }
+      }
+
+      res.json({ ok: true, notifiedChannels });
+    } catch {
+      res.status(500).json({ error: 'Unable to process payment notification.' });
+    }
+  });
+
   // 1. Conversational Chat (SSE Streaming with Gemini primary + Groq/OpenRouter free fallback)
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
     const config = getProviderConfig();
@@ -251,12 +373,13 @@ async function startServer() {
       const guard = await authorizeAiRequest(req, res, 'message');
       if (!guard) return;
 
-      const { messages, message, personalization, imageBase64, imageMimeType } = req.body as {
+      const { messages, message, personalization, imageBase64, imageMimeType, depth } = req.body as {
         messages?: ChatTurn[];
         message?: string;
         personalization?: PersonalizationConfig;
         imageBase64?: string;
         imageMimeType?: string;
+        depth?: 'fast' | 'deep' | 'plan';
       };
 
       const trimmedMessage = typeof message === 'string' ? message.trim() : '';
@@ -272,10 +395,15 @@ async function startServer() {
           imageMimeType.startsWith('image/')
       );
 
-      const systemInstruction = buildPersonalizedSystemInstruction(
-        BRIVS_SYSTEM_INSTRUCTION,
-        personalization
-      );
+      const depthGuide =
+        depth === 'deep'
+          ? '\n\nResponse Depth Mode (Deep Analysis): Provide an exhaustive, multi-angle expert breakdown with concrete examples, trade-offs, numbers/frameworks where helpful, edge cases, and clear next actions.'
+          : depth === 'plan'
+          ? '\n\nResponse Depth Mode (Action Plan): Structure your reply as an immediate, ordered execution checklist with milestones, owner tips, and measurable checkpoints.'
+          : '';
+
+      const systemInstruction =
+        buildPersonalizedSystemInstruction(BRIVS_SYSTEM_INSTRUCTION, personalization) + depthGuide;
 
       const providers = getAvailableProviders(config);
       if (providers.length === 0) {
@@ -1178,21 +1306,22 @@ Include composition, lighting/depth, focal point, and color balance.`;
       }
 
       const systemInstruction = buildPersonalizedSystemInstruction(
-        `You are an elite vector graphic designer and brand illustrator inside BRIVS AI. Output ONLY valid, self-contained SVG markup (<svg ...>...</svg>) with zero markdown commentary.`,
+        `You are a world-class vector illustrator, brand logo designer, and visual concept artist. Output ONLY valid, self-contained SVG markup (<svg ...>...</svg>) with zero markdown fences or prose.`,
         personalization
       );
 
-      const svgPrompt = `Design a high-craft, multi-layered vector artwork in pure SVG.
+      const svgPrompt = `Create a gallery-grade, atmospheric, multi-layered vector illustration in pure SVG.
 Subject: ${cleanPrompt.slice(0, 1200)}
 Style: ${style?.trim().slice(0, 120) || 'Modern studio graphic'}
 Color Palette: ${palette?.trim().slice(0, 120) || 'Deep slate, electric blue, crisp white, warm gold highlights'}
 Canvas viewBox: "0 0 ${dims.width} ${dims.height}" (aspect ratio ${dims.label})
 
-Strict design rules:
-- Output ONLY the raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.width} ${dims.height}">...</svg> code (no markdown fences, no commentary).
-- Keep the artwork concise and clean (around 15 to 40 layered <defs>, <linearGradient>/<radialGradient>, <rect>, <circle>, <polygon>, and <path> elements) so </svg> completes cleanly.
-- Fill the entire canvas cleanly with a styled background <rect width="${dims.width}" height="${dims.height}" .../>.
-- Do NOT include <script>, <foreignObject>, external image links, or inline event handlers.`;
+Art direction & composition requirements:
+1. Background Layer: Full-bleed <rect width="${dims.width}" height="${dims.height}"/> with rich multi-stop <linearGradient> or <radialGradient> lighting and subtle atmospheric vignette.
+2. Depth & Lighting (<defs>): Include at least 3 distinct gradients plus an optional <filter id="softGlow"><feGaussianBlur stdDeviation="14" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter> for rim lighting or focal illumination.
+3. Detailed Hero Subject: Build the focal subject with clean cubic/quadratic Bezier curves (<path d="... C ... Q ..."/>), layered highlights, shadows, and crisp structural details (never just one plain circle or box).
+4. Framing & Polish: Balance negative space intentionally; keep total SVG elements crisp (20–50 clean elements) so the closing </svg> tag always completes.
+5. Security: Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.width} ${dims.height}">...</svg> XML. Zero <script>, <foreignObject>, external image links, or inline event handlers.`;
 
       const requestSvg = async (promptText: string) =>
         runTextWithFallback({
@@ -1779,6 +1908,227 @@ Respond strictly with valid JSON matching this shape:
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });
+    }
+  });
+
+  // 18. Screen Copilot — Interactive Follow-Up Q&A on Active Frame
+  app.post('/api/ai/screen-followup', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { imageBase64, mimeType, question, priorSummary, goal } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        question?: string;
+        priorSummary?: string;
+        goal?: string;
+      };
+
+      const cleanQ = typeof question === 'string' ? question.trim() : '';
+      if (!cleanQ) {
+        res.status(400).json({ error: 'Ask a question about the captured screen.' });
+        return;
+      }
+
+      const promptText = `The user is asking a follow-up question about the active screen/screenshot.
+Prior Observation: ${priorSummary?.trim().slice(0, 600) || 'Screen captured'}
+User Goal: ${goal?.trim().slice(0, 400) || 'General assistance'}
+Follow-up Question: ${cleanQ.slice(0, 1200)}
+
+Give a clear, specific, actionable answer based directly on what is visible on screen.`;
+
+      const hasImg = Boolean(imageBase64 && mimeType && mimeType.startsWith('image/'));
+
+      const answer = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: hasImg
+              ? [
+                  { type: 'image', mime_type: mimeType!, data: imageBase64! },
+                  { type: 'text', text: promptText },
+                ]
+              : promptText,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          hasImg
+            ? {
+                role: 'user',
+                content: [
+                  { type: 'text', text: promptText },
+                  { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+                ],
+              }
+            : { role: 'user', content: promptText },
+        ],
+        ...(hasImg ? { visionImage: { mimeType: mimeType!, base64Data: imageBase64! } } : {}),
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ answer });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 19. Live Market OHLCV Chart Proxy (Yahoo Finance public chart API — no key required)
+  async function fetchYahooChartCandles(symbolRaw: string, range = '3mo', interval = '1d') {
+    const cleanSymbol = symbolRaw.trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
+    if (!cleanSymbol) {
+      throw new Error('Enter a valid ticker symbol (e.g. SPY, NVDA, BTC-USD).');
+    }
+    const allowedRanges = new Set(['5d', '1mo', '3mo', '6mo', '1y', '2y']);
+    const allowedIntervals = new Set(['15m', '1h', '1d', '1wk']);
+    const safeRange = allowedRanges.has(range) ? range : '3mo';
+    const safeInterval = allowedIntervals.has(interval) ? interval : '1d';
+
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}?range=${safeRange}&interval=${safeInterval}`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
+        Accept: 'application/json',
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`Could not fetch live quote for ${cleanSymbol} (${response.status}).`);
+    }
+    const payload = (await response.json()) as {
+      chart?: {
+        result?: Array<{
+          meta?: {
+            symbol?: string;
+            currency?: string;
+            exchangeName?: string;
+            regularMarketPrice?: number;
+            regularMarketChangePercent?: number;
+            chartPreviousClose?: number;
+          };
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{
+              open?: Array<number | null>;
+              high?: Array<number | null>;
+              low?: Array<number | null>;
+              close?: Array<number | null>;
+              volume?: Array<number | null>;
+            }>;
+          };
+        }>;
+        error?: { description?: string } | null;
+      };
+    };
+
+    const result = payload.chart?.result?.[0];
+    if (!result) {
+      throw new Error(payload.chart?.error?.description || `No chart data returned for ${cleanSymbol}.`);
+    }
+
+    const timestamps = result.timestamp || [];
+    const q = result.indicators?.quote?.[0] || {};
+    const candles: MarketCandle[] = [];
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const c = q.close?.[i];
+      if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
+      const o = typeof q.open?.[i] === 'number' && Number.isFinite(q.open[i]) ? q.open[i]! : c;
+      const h = typeof q.high?.[i] === 'number' && Number.isFinite(q.high[i]) ? q.high[i]! : Math.max(o, c);
+      const l = typeof q.low?.[i] === 'number' && Number.isFinite(q.low[i]) ? q.low[i]! : Math.min(o, c);
+      const v = typeof q.volume?.[i] === 'number' && Number.isFinite(q.volume[i]) ? Math.max(0, q.volume[i]!) : 0;
+      const d = new Date(timestamps[i] * 1000);
+      const dateStr =
+        safeInterval === '15m' || safeInterval === '1h'
+          ? `${d.toISOString().slice(5, 10)} ${d.toISOString().slice(11, 16)}`
+          : d.toISOString().slice(0, 10);
+      candles.push({
+        date: dateStr,
+        open: Number(o.toFixed(4)),
+        high: Number(h.toFixed(4)),
+        low: Number(l.toFixed(4)),
+        close: Number(c.toFixed(4)),
+        volume: Math.round(v),
+      });
+    }
+
+    if (candles.length < 5) {
+      throw new Error(`Not enough live sessions returned for ${cleanSymbol}.`);
+    }
+
+    return {
+      symbol: result.meta?.symbol || cleanSymbol,
+      currency: result.meta?.currency || 'USD',
+      exchangeName: result.meta?.exchangeName || '',
+      regularMarketPrice: result.meta?.regularMarketPrice ?? candles[candles.length - 1].close,
+      regularMarketChangePercent: result.meta?.regularMarketChangePercent ?? 0,
+      candles,
+    };
+  }
+
+  app.get('/api/market/chart', async (req: Request, res: Response) => {
+    try {
+      const symbol = String(req.query.symbol || 'SPY');
+      const range = String(req.query.range || '3mo');
+      const interval = String(req.query.interval || '1d');
+      const data = await fetchYahooChartCandles(symbol, range, interval);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to fetch market chart.' });
+    }
+  });
+
+  app.get('/api/market/scanner', async (req: Request, res: Response) => {
+    try {
+      const rawSymbols = String(req.query.symbols || 'SPY,QQQ,NVDA,AAPL,TSLA,BTC-USD');
+      const symbols = rawSymbols
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean)
+        .slice(0, 10);
+
+      const rows = await Promise.all(
+        symbols.map(async (sym) => {
+          try {
+            const chart = await fetchYahooChartCandles(sym, '3mo', '1d');
+            const summary = analyzeMarketData(chart.candles, chart.symbol);
+            return {
+              symbol: chart.symbol,
+              price: chart.regularMarketPrice,
+              dayChangePct: Number(chart.regularMarketChangePercent.toFixed(2)),
+              periodChangePct: summary.periodChangePct,
+              rsi14: summary.rsi14,
+              sma20: summary.sma20,
+              sma50: summary.sma50,
+              volumeRatio: summary.volumeRatio,
+              trendContext: summary.trendContext,
+              ok: true,
+            };
+          } catch (err) {
+            return {
+              symbol: sym,
+              price: null,
+              dayChangePct: null,
+              periodChangePct: null,
+              rsi14: null,
+              sma20: null,
+              sma50: null,
+              volumeRatio: null,
+              trendContext: err instanceof Error ? err.message : 'Unavailable',
+              ok: false,
+            };
+          }
+        })
+      );
+
+      res.json({ rows });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Scanner failed.' });
     }
   });
 

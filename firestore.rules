@@ -39,7 +39,7 @@ service cloud.firestore {
         'uid', 'displayName', 'email', 'plan', 'theme', 'messagesUsed', 'analysesUsed', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'displayName', 'email', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'redeemedCodeId', 'createdAt', 'updatedAt'
+        'uid', 'displayName', 'email', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'redeemedCodeId', 'pendingRequestId', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
       && data.uid == userId
@@ -51,6 +51,7 @@ service cloud.firestore {
       && data.messagesUsed is int && data.messagesUsed >= 0 && data.messagesUsed <= 1000000
       && data.analysesUsed is int && data.analysesUsed >= 0 && data.analysesUsed <= 1000000
       && (!('redeemedCodeId' in data) || (data.redeemedCodeId is string && data.redeemedCodeId.size() <= 128))
+      && (!('pendingRequestId' in data) || isValidId(data.pendingRequestId))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -213,7 +214,7 @@ service cloud.firestore {
           (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'updatedAt'
+              'displayName', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'pendingRequestId', 'updatedAt'
             ])
           )
           || (
@@ -238,6 +239,23 @@ service cloud.firestore {
             && incoming().plan == get(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.plan
             && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.status == 'redeemed'
             && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.redeemedBy == request.auth.uid
+          )
+          || (
+            isOwner(userId)
+            && (!('subscriptionStatus' in existing()) || existing().subscriptionStatus == 'trial')
+            && !('pendingRequestId' in existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'subscriptionStatus', 'pendingRequestId', 'updatedAt'
+            ])
+            && 'pendingRequestId' in incoming()
+            && isValidId(incoming().pendingRequestId)
+            && 'subscriptionStatus' in incoming()
+            && incoming().subscriptionStatus == 'pending'
+            && incoming().plan in ['Starter', 'Pro', 'Ultimate']
+            && existsAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId))
+            && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId)).data.ownerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId)).data.status == 'pending'
+            && incoming().plan == getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId)).data.plan
           )
         );
       allow delete: if false;

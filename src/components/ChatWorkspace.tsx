@@ -1,7 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Copy, Download, Image as ImageIcon, Loader2, Paperclip, Plus, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  ArrowUp,
+  BookOpen,
+  Check,
+  CheckSquare,
+  Copy,
+  Download,
+  FileDown,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
+import { sanitizeText } from '../utils/brivsHelpers';
 import { MarkdownContent } from './MarkdownContent';
 
 interface AttachedChatImage {
@@ -20,18 +39,75 @@ interface InlineGeneratedChatImage {
   height: number;
 }
 
+const INLINE_IMAGES_STORAGE_KEY = 'brivs_chat_inline_images_v1';
+
+function loadInlineImages(): Record<string, InlineGeneratedChatImage> {
+  try {
+    const raw = localStorage.getItem(INLINE_IMAGES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, InlineGeneratedChatImage>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function isExplicitImageGenerationPrompt(text: string): boolean {
   const lower = text.trim().toLowerCase();
-  return /^(?:(?:can\s+(?:you|u)|please|could\s+you)\s+)?(?:generate|create|make|draw|design|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|iamge|picture|pic|photo|logo|illustration|icon|graphic|artwork|banner|poster)\s+(?:of|for|with|showing|featuring)\s+\S+/i.test(
-    lower
-  );
+  if (/^(?:(?:can\s+(?:you|u)|please|could\s+you)\s+)?(?:draw|paint|sketch|illustrate)\s+(?:me\s+)?\S+/i.test(lower)) {
+    return true;
+  }
+  if (/^(?:can\s+(?:you|u)|please|could\s+you)?\s*(?:generate|create|make)\s+(?:me\s+)?(?:an?\s+)?(?:image|iamge|picture|pic|photo)\s*\??$/i.test(lower)) {
+    return false;
+  }
+  if (
+    /^(?:(?:can\s+(?:you|u)|please|could\s+you)\s+)?(?:generate|create|make|design|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|iamge|picture|pic|photo|logo|illustration|icon|graphic|artwork|banner|poster|emblem|avatar|crest)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const STARTER_PROMPTS = [
   'I want to start a clothing brand. Walk me through naming, first pieces, and launch steps.',
   'Explain how moving averages and RSI work in plain English.',
   'Help me plan a realistic, stress-free weekly schedule.',
-  'Who created you and what can you help me do?',
+  'Draw a minimalist geometric gold and slate crest logo for Brivs Studio.',
+];
+
+const PROMPT_LIBRARY: Array<{ category: string; title: string; prompt: string }> = [
+  {
+    category: 'Brand & Launch',
+    title: 'Product Launch Plan',
+    prompt: 'Create a 14-day launch roadmap for my new digital product with daily outreach and content steps.',
+  },
+  {
+    category: 'Brand & Launch',
+    title: 'Landing Page Copy',
+    prompt: 'Write crisp, high-converting hero copy and 3 value pillars for an AI productivity tool.',
+  },
+  {
+    category: 'Trading',
+    title: 'Pre-Market Checklist',
+    prompt: 'Give me a disciplined 5-point pre-market checklist for swing trading equities with strict risk rules.',
+  },
+  {
+    category: 'Visuals',
+    title: 'Geometric Brand Crest',
+    prompt: 'Create a minimalist geometric crest logo with deep navy, gold, and crisp white accents.',
+  },
+  {
+    category: 'Client Ops',
+    title: 'Client Proposal Email',
+    prompt: 'Draft a concise proposal follow-up email that summarizes scope, timeline, and next step cleanly.',
+  },
+  {
+    category: 'Learning',
+    title: 'Explain Like I Am New',
+    prompt: 'Break down how options delta and implied volatility affect option pricing in everyday language.',
+  },
 ];
 
 export function ChatWorkspace() {
@@ -42,6 +118,8 @@ export function ChatWorkspace() {
     startNewConversation,
     saveConversationTurn,
     deleteConversation,
+    saveWorkflow,
+    setActiveView,
     pendingChatPrompt,
     setPendingChatPrompt,
     incrementUsage,
@@ -54,18 +132,74 @@ export function ChatWorkspace() {
   const activeConv = conversations.find((c) => c.id === activeConversationId) ?? null;
 
   const [input, setInput] = useState('');
+  const [depth, setDepth] = useState<'fast' | 'deep' | 'plan'>('fast');
   const [imageMode, setImageMode] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachedImage, setAttachedImage] = useState<AttachedChatImage | null>(null);
-  const [inlineImages, setInlineImages] = useState<Record<string, InlineGeneratedChatImage>>({});
+  const [inlineImages, setInlineImages] = useState<Record<string, InlineGeneratedChatImage>>(() => loadInlineImages());
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingUserMsg, setStreamingUserMsg] = useState<string | null>(null);
   const [streamingReply, setStreamingReply] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [savedWorkflowTurnId, setSavedWorkflowTurnId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sentPendingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const entries = Object.entries(inlineImages).slice(-24);
+      localStorage.setItem(INLINE_IMAGES_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // Ignore storage quota limits
+    }
+  }, [inlineImages]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const toggleSpeakTurn = (turnId: string, content: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    if (speakingTurnId === turnId) {
+      setSpeakingTurnId(null);
+      return;
+    }
+    const cleanSpeech = content
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/[#*_`>]/g, '')
+      .slice(0, 2400);
+    const utterance = new SpeechSynthesisUtterance(cleanSpeech);
+    utterance.rate = 1.02;
+    utterance.onend = () => setSpeakingTurnId(null);
+    utterance.onerror = () => setSpeakingTurnId(null);
+    setSpeakingTurnId(turnId);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleExportConversation = () => {
+    if (!activeConv) return;
+    const mdLines = [
+      `# ${activeConv.title}`,
+      '',
+      ...activeConv.messages.map((m) => `### ${m.role === 'user' ? 'You' : 'BRIVS AI'} (${m.createdAtLabel})\n\n${m.content}\n`),
+    ].join('\n');
+    const blob = new Blob([mdLines], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeConv.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'brivs-chat'}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const downloadInlinePng = async (item: InlineGeneratedChatImage) => {
     if (item.kind === 'raster') {
@@ -128,13 +262,56 @@ export function ChatWorkspace() {
     }
   };
 
+  const handleSaveReplyToWorkflow = async (turnId: string, content: string) => {
+    const rawLines = content
+      .split('\n')
+      .map((line) => line.replace(/^[-*\d.)\s#]+/, '').trim())
+      .filter((line) => line.length >= 6 && line.length <= 220);
+
+    const stepLines = rawLines.slice(0, 8);
+    if (stepLines.length === 0) {
+      stepLines.push(sanitizeText(content, 200));
+    }
+
+    await saveWorkflow({
+      id: `wf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: sanitizeText(stepLines[0], 70) || 'AI Action Checklist',
+      goal: sanitizeText(content, 300),
+      category: 'AI Checklist',
+      steps: stepLines.map((title, idx) => ({
+        id: `s_${Date.now()}_${idx}`,
+        title: sanitizeText(title, 220),
+        done: false,
+      })),
+    });
+    setSavedWorkflowTurnId(turnId);
+    setTimeout(() => setSavedWorkflowTurnId(null), 2500);
+  };
+
   const sendMessage = useCallback(
-    async (textToSend: string) => {
+    async (textToSend: string, depthOverride?: 'fast' | 'deep' | 'plan') => {
       const trimmed = textToSend.trim();
       const imagePayload = attachedImage;
       if ((!trimmed && !imagePayload) || isStreaming) return;
 
-      const userPrompt = trimmed || 'Analyze this attached image clearly and helpfully.';
+      let effectiveDepth: 'fast' | 'deep' | 'plan' = depthOverride ?? depth;
+      let forceImageSlash = false;
+      let cleanedText = trimmed;
+
+      if (/^\/deep\s+/i.test(cleanedText)) {
+        effectiveDepth = 'deep';
+        setDepth('deep');
+        cleanedText = cleanedText.replace(/^\/deep\s+/i, '').trim();
+      } else if (/^\/plan\s+/i.test(cleanedText)) {
+        effectiveDepth = 'plan';
+        setDepth('plan');
+        cleanedText = cleanedText.replace(/^\/plan\s+/i, '').trim();
+      } else if (/^\/image\s+/i.test(cleanedText)) {
+        forceImageSlash = true;
+        cleanedText = cleanedText.replace(/^\/image\s+/i, '').trim();
+      }
+
+      const userPrompt = cleanedText || 'Analyze this attached image clearly and helpfully.';
       const storedUserText = imagePayload
         ? `[Image: ${imagePayload.name}]\n${userPrompt}`
         : userPrompt;
@@ -147,7 +324,7 @@ export function ChatWorkspace() {
       setStreamingReply('');
 
       const shouldGenerateInlineImage =
-        !imagePayload && (imageMode || isExplicitImageGenerationPrompt(userPrompt));
+        !imagePayload && (imageMode || forceImageSlash || isExplicitImageGenerationPrompt(userPrompt));
 
       if (shouldGenerateInlineImage) {
         try {
@@ -218,6 +395,7 @@ export function ChatWorkspace() {
           body: JSON.stringify({
             messages: history,
             message: userPrompt,
+            depth: effectiveDepth,
             personalization: personalProfile,
             ...(imagePayload
               ? { imageBase64: imagePayload.base64, imageMimeType: imagePayload.mimeType }
@@ -273,7 +451,7 @@ export function ChatWorkspace() {
         setStreamingReply('');
       }
     },
-    [activeConv, activeConversationId, attachedImage, imageMode, incrementUsage, isStreaming, personalProfile, saveConversationTurn]
+    [activeConv, activeConversationId, attachedImage, depth, imageMode, incrementUsage, isStreaming, personalProfile, saveConversationTurn]
   );
 
   useEffect(() => {
@@ -304,17 +482,43 @@ export function ChatWorkspace() {
           conversations.length === 0 ? 'hidden lg:flex' : 'flex'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => {
-            startNewConversation();
-            setErrorMsg(null);
-          }}
-          className="hidden lg:inline-flex w-full items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>New Conversation</span>
-        </button>
+        <div className="hidden lg:flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              startNewConversation();
+              setErrorMsg(null);
+            }}
+            className="inline-flex w-full items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>New Conversation</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTemplatesOpen((prev) => !prev)}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                templatesOpen
+                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Prompts</span>
+            </button>
+            {activeConv && (
+              <button
+                type="button"
+                onClick={handleExportConversation}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export</span>
+              </button>
+            )}
+          </div>
+        </div>
 
         <div className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-y-auto lg:flex-1">
           {conversations.length === 0 ? (
@@ -398,7 +602,10 @@ export function ChatWorkspace() {
               </div>
             ) : (
               <>
-                {(activeConv?.messages ?? []).map((turn) => (
+                {(activeConv?.messages ?? []).map((turn, idx, arr) => {
+                  const isLastAssistant =
+                    turn.role === 'assistant' && idx === arr.length - 1 && !isStreaming;
+                  return (
                   <div
                     key={turn.id}
                     className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -416,7 +623,19 @@ export function ChatWorkspace() {
                         <div className="space-y-3">
                           <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                             <span>BRIVS AI · {turn.createdAtLabel}</span>
-                            <div className="flex items-center gap-3 shrink-0">
+                            <div className="flex flex-wrap items-center gap-3 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => toggleSpeakTurn(turn.id, turn.content)}
+                                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap"
+                              >
+                                {speakingTurnId === turn.id ? (
+                                  <Square className="w-3 h-3 text-blue-600" aria-hidden="true" />
+                                ) : (
+                                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                                <span>{speakingTurnId === turn.id ? 'Stop' : 'Listen'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => void handleCopyTurn(turn.id, turn.content)}
@@ -480,11 +699,74 @@ export function ChatWorkspace() {
                               </div>
                             </div>
                           )}
+                          {isLastAssistant && !inlineImages[`${activeConv?.id ?? ''}:${turn.content}`] && (
+                            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] text-slate-400 mr-1">Refine:</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sendMessage(
+                                    'Tighten your previous response into crisp bullet points while keeping every key fact.',
+                                    'fast'
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                Make Shorter
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDepth('deep');
+                                  void sendMessage(
+                                    'Go deeper on your previous response with concrete examples, trade-offs, and key numbers.',
+                                    'deep'
+                                  );
+                                }}
+                                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                Go Deeper
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDepth('plan');
+                                  void sendMessage(
+                                    'Turn your previous answer into an ordered execution checklist with quick wins first.',
+                                    'plan'
+                                  );
+                                }}
+                                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                Action Checklist
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveReplyToWorkflow(turn.id, turn.content)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 whitespace-nowrap"
+                              >
+                                <CheckSquare className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  {savedWorkflowTurnId === turn.id ? 'Saved to Workflows' : 'Save to Workflows'}
+                                </span>
+                              </button>
+                              {savedWorkflowTurnId === turn.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveView('workflows')}
+                                  className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                                >
+                                  Open Workflows →
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
 
                 {streamingUserMsg && (
                   <div className="flex justify-end">
@@ -528,6 +810,43 @@ export function ChatWorkspace() {
         {/* Chat Input Bar */}
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 md:px-8 py-3">
           <div className="max-w-3xl mx-auto space-y-2">
+            {templatesOpen && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Prompt Library — click to fill input
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesOpen(false)}
+                    className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {PROMPT_LIBRARY.map((tpl) => (
+                    <button
+                      key={tpl.title}
+                      type="button"
+                      onClick={() => {
+                        setInput(tpl.prompt);
+                        if (tpl.category === 'Visuals') setImageMode(true);
+                        setTemplatesOpen(false);
+                      }}
+                      className="text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-500/60 transition-colors"
+                    >
+                      <p className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                        {tpl.category}
+                      </p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {tpl.title}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {attachedImage && (
               <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -551,7 +870,40 @@ export function ChatWorkspace() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                  {(
+                    [
+                      { id: 'fast', label: 'Fast Reply' },
+                      { id: 'deep', label: 'Deep Analysis' },
+                      { id: 'plan', label: 'Action Plan' },
+                    ] as const
+                  ).map((modeOpt) => (
+                    <button
+                      key={modeOpt.id}
+                      type="button"
+                      onClick={() => setDepth(modeOpt.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        depth === modeOpt.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {modeOpt.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {imageMode
+                    ? 'Inline image mode active'
+                    : depth === 'deep'
+                    ? 'Structured breakdown, trade-offs & edge cases'
+                    : depth === 'plan'
+                    ? 'Phased timeline, owners & execution checklist'
+                    : 'Direct, high-signal answers'}
+                </span>
+              </div>
+              <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -607,7 +959,7 @@ export function ChatWorkspace() {
                 placeholder={
                   imageMode
                     ? 'Describe the image or logo you want BRIVS AI to create...'
-                    : 'Ask anything, request an image, or paste a screenshot...'
+                    : 'Ask anything, paste a screenshot, or type /deep, /plan, or /image...'
                 }
                 className="flex-1 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 text-sm md:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />

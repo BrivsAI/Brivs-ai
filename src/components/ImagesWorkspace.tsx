@@ -83,6 +83,7 @@ export function ImagesWorkspace() {
 
   const [gallery, setGallery] = useState<GeneratedArtwork[]>(() => loadGallery());
   const [activeId, setActiveId] = useState<string | null>(() => loadGallery()[0]?.id ?? null);
+  const [remixInstruction, setRemixInstruction] = useState('');
 
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -147,9 +148,9 @@ export function ImagesWorkspace() {
     }
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!prompt.trim()) {
+  const runImageGeneration = async (targetPrompt: string) => {
+    const cleanPrompt = targetPrompt.trim();
+    if (!cleanPrompt) {
       setErrorMsg('Describe what you want to create.');
       return;
     }
@@ -161,7 +162,7 @@ export function ImagesWorkspace() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt,
+          prompt: cleanPrompt,
           mode,
           style,
           aspectRatio,
@@ -185,7 +186,7 @@ export function ImagesWorkspace() {
 
       const item: GeneratedArtwork = {
         id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        prompt: prompt.trim(),
+        prompt: cleanPrompt,
         mode,
         style,
         palette,
@@ -206,6 +207,21 @@ export function ImagesWorkspace() {
     } finally {
       setIsGenerating(false);
     }
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runImageGeneration(prompt);
+  };
+
+  const handleRemix = async (overrideInstruction?: string) => {
+    if (!activeArtwork) return;
+    const tweak = (overrideInstruction ?? remixInstruction).trim();
+    if (!tweak) return;
+    const mergedPrompt = `${activeArtwork.prompt}. Variation: ${tweak}`;
+    setPrompt(mergedPrompt);
+    setRemixInstruction('');
+    await runImageGeneration(mergedPrompt);
   };
 
   const handleDownloadSvg = (item: GeneratedArtwork) => {
@@ -503,6 +519,56 @@ export function ImagesWorkspace() {
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                   Prompt: {activeArtwork.prompt}
                 </p>
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Remix / Iterate This Image
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        'Higher contrast and dramatic rim lighting',
+                        'Dark luxury obsidian and gold palette',
+                        'Minimalist geometric flat lines',
+                        'Rich layered gradients and texture',
+                      ].map((tweak) => (
+                        <button
+                          key={tweak}
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() => void handleRemix(tweak)}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50"
+                        >
+                          {tweak.split(' ').slice(0, 2).join(' ')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={remixInstruction}
+                      onChange={(e) => setRemixInstruction(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleRemix();
+                        }
+                      }}
+                      placeholder="e.g. Keep subject, shift lighting to electric cyan and gold..."
+                      className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={isGenerating || !remixInstruction.trim()}
+                      onClick={() => void handleRemix()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Remix</span>
+                    </button>
+                  </div>
+                </div>
               </>
             ) : (
               <div className="py-16 text-center space-y-3">

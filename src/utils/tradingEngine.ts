@@ -108,7 +108,7 @@ export interface PositionSizeResult {
   warnings: string[];
 }
 
-export type BacktestStrategyId = 'sma-cross' | 'ema-pullback' | 'rsi-reversion';
+export type BacktestStrategyId = 'sma-cross' | 'ema-pullback' | 'rsi-reversion' | 'bb-breakout';
 
 export interface BacktestConfig {
   strategy: BacktestStrategyId;
@@ -755,11 +755,13 @@ export function runStrategyBacktest(
   const ema21 = calculateEMA(closes, 21);
   const rsi14 = calculateRSI(closes, 14);
   const atr14 = calculateATR(candles, 14);
+  const bb = calculateBollingerBands(closes, 20, 2);
 
   const strategyNames: Record<BacktestStrategyId, string> = {
     'sma-cross': '20 / 50 SMA Trend Cross',
     'ema-pullback': '9 / 21 EMA Momentum Cross',
     'rsi-reversion': 'RSI (14) Mean Reversion (<32 / >68)',
+    'bb-breakout': 'Bollinger Band (20,2) Upper Breakout',
   };
 
   let equity = config.initialCapital;
@@ -796,6 +798,8 @@ export function runStrategyBacktest(
             ? sma20[i] !== null && sma50[i] !== null && sma20[i]! < sma50[i]!
             : config.strategy === 'ema-pullback'
             ? ema9[i] !== null && ema21[i] !== null && ema9[i]! < ema21[i]!
+            : config.strategy === 'bb-breakout'
+            ? sma20[i] !== null && bar.close < sma20[i]!
             : rsi14[i] !== null && rsi14[i]! >= 68;
 
         if (shouldExitSignal) {
@@ -836,6 +840,11 @@ export function runStrategyBacktest(
             ema21[i - 1] !== null &&
             ema9[i]! > ema21[i]! &&
             ((ema9[i - 1]! <= ema21[i - 1]!) || (candles[i - 1].low <= ema21[i - 1]! && bar.close > ema9[i]!))
+          : config.strategy === 'bb-breakout'
+          ? bb.upper[i] !== null &&
+            bb.upper[i - 1] !== null &&
+            candles[i - 1].close <= bb.upper[i - 1]! &&
+            bar.close > bb.upper[i]!
           : rsi14[i] !== null && rsi14[i]! <= 32;
 
       if (shouldEnter && bar.close > 0) {
@@ -994,3 +1003,200 @@ export const SAMPLE_MARKET_CSV = `Date,Open,High,Low,Close,Volume
 2026-12-10,207.80,209.30,206.40,208.90,63800000
 2026-12-11,208.70,210.20,207.10,209.60,65100000
 2026-12-14,209.50,211.40,208.30,210.80,68900000`;
+
+export interface OptionLegInput {
+  type: 'call' | 'put';
+  side: 'long' | 'short';
+  strike: number;
+  premium: number;
+  contracts: number;
+}
+
+export interface OptionsPayoffResult {
+  points: Array<{ price: number; pnl: number }>;
+  netCashFlow: number;
+  maxProfit: number | 'Unlimited';
+  maxLoss: number | 'Unlimited';
+  breakevens: number[];
+}
+
+export function computeOptionsPayoff(
+  spotPrice: number,
+  legs: OptionLegInput[]
+): OptionsPayoffResult {
+  const validLegs = legs.filter(
+    (l) =>
+      Number.isFinite(l.strike) &&
+      l.strike > 0 &&
+      Number.isFinite(l.premium) &&
+      l.premium >= 0 &&
+      Number.isFinite(l.contracts) &&
+      l.contracts > 0
+  );
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0 || validLegs.length === 0) {
+    return {
+      points: [],
+      netCashFlow: 0,
+      maxProfit: 0,
+      maxLoss: 0,
+      breakevens: [],
+    };
+  }
+
+  const strikes = validLegs.map((l) => l.strike);
+  const minStrike = Math.min(...strikes, spotPrice);
+  const maxStrike = Math.max(...strikes, spotPrice);
+  const lowBound = Math.max(0.5, Number((minStrike * 0.72).toFixed(2)));
+  const highBound = Number((maxStrike * 1.28).toFixed(2));
+  const steps = 60;
+  const stepSize = (highBound - lowBound) / steps;
+
+  const evalPnl = (price: number) => {
+    let total = 0;
+    for (const leg of validLegs) {
+      const intrinsic =
+        leg.type === 'call' ? Math.max(0, price - leg.strike) : Math.max(0, leg.strike - price);
+      const perContract =
+        leg.side === 'long' ? intrinsic - leg.premium : leg.premium - intrinsic;
+      total += perContract * 100 * leg.contracts;
+    }
+    return Number(total.toFixed(2));
+  };
+
+  const points: Array<{ price: number; pnl: number }> = [];
+  for (let i = 0; i <= steps; i++) {
+    const price = Number((lowBound + i * stepSize).toFixed(2));
+    points.push({ price, pnl: evalPnl(price) });
+  }
+
+  const breakevens: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    if ((prev.pnl < 0 && curr.pnl >= 0) || (prev.pnl > 0 && curr.pnl <= 0)) {
+      const span = Math.abs(curr.pnl - prev.pnl) || 1;
+      const ratio = Math.abs(prev.pnl) / span;
+      const be = Number((prev.price + (curr.price - prev.price) * ratio).toFixed(2));
+      if (!breakevens.some((b) => Math.abs(b - be) < 0.05)) {
+        breakevens.push(be);
+      }
+    }
+  }
+
+  const netCashFlow = Number(
+    validLegs
+      .reduce((acc, l) => acc + (l.side === 'short' ? l.premium : -l.premium) * 100 * l.contracts, 0)
+      .toFixed(2)
+  );
+
+  // Check asymptotic slope above highest strike for Unlimited profit/loss detection
+  const netCallDeltaUp = validLegs
+    .filter((l) => l.type === 'call')
+    .reduce((acc, l) => acc + (l.side === 'long' ? l.contracts : -l.contracts), 0);
+
+  const sampleMax = Math.max(...points.map((p) => p.pnl));
+  const sampleMin = Math.min(...points.map((p) => p.pnl));
+
+  return {
+    points,
+    netCashFlow,
+    maxProfit: netCallDeltaUp > 0 ? 'Unlimited' : Number(sampleMax.toFixed(2)),
+    maxLoss: netCallDeltaUp < 0 ? 'Unlimited' : Number(sampleMin.toFixed(2)),
+    breakevens,
+  };
+}
+
+export interface MonteCarloConfig {
+  startingCapital: number;
+  winRatePct: number;
+  avgWinR: number;
+  avgLossR: number;
+  riskPerTradePct: number;
+  tradesCount: number;
+  pathsCount?: number;
+}
+
+export interface MonteCarloResult {
+  expectancyR: number;
+  fullKellyPct: number;
+  halfKellyPct: number;
+  medianEnding: number;
+  best90th: number;
+  worst10th: number;
+  avgMaxDrawdownPct: number;
+  ruinProbPct: number;
+  paths: number[][];
+}
+
+export function simulateMonteCarloEquity(config: MonteCarloConfig): MonteCarloResult {
+  const start = Math.max(100, config.startingCapital);
+  const p = Math.min(99, Math.max(1, config.winRatePct)) / 100;
+  const q = 1 - p;
+  const winR = Math.max(0.1, config.avgWinR);
+  const lossR = Math.max(0.1, config.avgLossR);
+  const riskFrac = Math.min(25, Math.max(0.1, config.riskPerTradePct)) / 100;
+  const tradesCount = Math.min(200, Math.max(10, Math.round(config.tradesCount)));
+  const pathsCount = Math.min(60, Math.max(12, config.pathsCount ?? 36));
+
+  const expectancyR = Number((p * winR - q * lossR).toFixed(3));
+  const b = winR / lossR;
+  const rawKelly = b > 0 ? (b * p - q) / b : 0;
+  const fullKellyPct = Number(Math.max(0, rawKelly * 100).toFixed(2));
+  const halfKellyPct = Number((fullKellyPct / 2).toFixed(2));
+
+  // Deterministic PRNG (Mulberry32) so simulations are repeatable across renders
+  let seed = Math.round(start + p * 10000 + winR * 100 + riskFrac * 10000 + tradesCount) || 1337;
+  const nextRand = () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const paths: number[][] = [];
+  const endings: number[] = [];
+  const drawdowns: number[] = [];
+  let ruinCount = 0;
+
+  for (let pathIdx = 0; pathIdx < pathsCount; pathIdx++) {
+    let eq = start;
+    let peak = eq;
+    let maxDd = 0;
+    const series = [eq];
+    let ruined = false;
+
+    for (let step = 0; step < tradesCount; step++) {
+      const riskDollars = eq * riskFrac;
+      const isWin = nextRand() < p;
+      eq = Math.max(0, eq + (isWin ? riskDollars * winR : -riskDollars * lossR));
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxDd) maxDd = dd;
+      if (eq <= start * 0.5) ruined = true;
+      series.push(Number(eq.toFixed(2)));
+    }
+
+    paths.push(series);
+    endings.push(series[series.length - 1]);
+    drawdowns.push(maxDd);
+    if (ruined) ruinCount++;
+  }
+
+  const sortedEndings = [...endings].sort((a, bVal) => a - bVal);
+  const pickPct = (pct: number) =>
+    sortedEndings[Math.min(sortedEndings.length - 1, Math.max(0, Math.floor(sortedEndings.length * pct)))] ?? start;
+
+  return {
+    expectancyR,
+    fullKellyPct,
+    halfKellyPct,
+    medianEnding: Number(pickPct(0.5).toFixed(2)),
+    best90th: Number(pickPct(0.9).toFixed(2)),
+    worst10th: Number(pickPct(0.1).toFixed(2)),
+    avgMaxDrawdownPct: Number((drawdowns.reduce((a, bVal) => a + bVal, 0) / pathsCount).toFixed(2)),
+    ruinProbPct: Number(((ruinCount / pathsCount) * 100).toFixed(1)),
+    paths,
+  };
+}
+

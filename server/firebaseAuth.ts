@@ -27,6 +27,9 @@ export interface VerifiedFirebaseUser {
 export interface UserEntitlementDoc {
   plan?: string;
   subscriptionStatus?: string;
+  pendingRequestId?: string;
+  pendingRequestStatus?: string;
+  pendingCreatedAtMs?: number;
   messagesUsed?: number;
   analysesUsed?: number;
 }
@@ -169,8 +172,14 @@ export async function verifyFirebaseBearerToken(
 interface FirestoreRestFields {
   plan?: { stringValue?: string };
   subscriptionStatus?: { stringValue?: string };
+  pendingRequestId?: { stringValue?: string };
   messagesUsed?: { integerValue?: string };
   analysesUsed?: { integerValue?: string };
+}
+
+interface FirestorePaymentFields {
+  status?: { stringValue?: string };
+  createdAt?: { timestampValue?: string };
 }
 
 export async function fetchUserEntitlement(
@@ -192,9 +201,48 @@ export async function fetchUserEntitlement(
     const data = (await res.json()) as { fields?: FirestoreRestFields };
     const f = data.fields;
     if (!f) return null;
+
+    const subscriptionStatus = f.subscriptionStatus?.stringValue;
+    const pendingRequestId = f.pendingRequestId?.stringValue;
+    let pendingRequestStatus: string | undefined;
+    let pendingCreatedAtMs: number | undefined;
+
+    if (
+      subscriptionStatus === 'pending' &&
+      pendingRequestId &&
+      /^[a-zA-Z0-9_\-]+$/.test(pendingRequestId)
+    ) {
+      const payUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        config.projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/paymentRequests/${encodeURIComponent(
+        pendingRequestId
+      )}`;
+      try {
+        const payRes = await fetch(payUrl, {
+          headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
+        });
+        if (payRes.ok) {
+          const payData = (await payRes.json()) as { fields?: FirestorePaymentFields };
+          pendingRequestStatus = payData.fields?.status?.stringValue;
+          const ts = payData.fields?.createdAt?.timestampValue;
+          if (ts) {
+            const parsed = Date.parse(ts);
+            if (Number.isFinite(parsed)) {
+              pendingCreatedAtMs = parsed;
+            }
+          }
+        }
+      } catch {
+        // Fallback safely to Free tier if pending doc cannot be read
+      }
+    }
+
     return {
       plan: f.plan?.stringValue,
-      subscriptionStatus: f.subscriptionStatus?.stringValue,
+      subscriptionStatus,
+      pendingRequestId,
+      pendingRequestStatus,
+      pendingCreatedAtMs,
       messagesUsed: f.messagesUsed?.integerValue ? Number(f.messagesUsed.integerValue) : 0,
       analysesUsed: f.analysesUsed?.integerValue ? Number(f.analysesUsed.integerValue) : 0,
     };
