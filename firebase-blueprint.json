@@ -1,0 +1,374 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user workspace profile, verified subscription plan, and usage counters.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["Free", "Starter", "Pro", "Ultimate"]
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["trial", "active", "pending"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "messagesUsed": {
+          "type": "integer"
+        },
+        "analysesUsed": {
+          "type": "integer"
+        },
+        "redeemedCodeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "plan", "theme", "messagesUsed", "analysesUsed", "createdAt", "updatedAt"]
+    },
+    "AccessCode": {
+      "title": "Access Code",
+      "description": "Single-use SHA-256 hashed membership activation code for Fourthwall or Venmo buyers.",
+      "type": "object",
+      "properties": {
+        "codeHint": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["Starter", "Pro", "Ultimate"]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["venmo", "fourthwall", "gift"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "redeemed", "revoked"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "redeemedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "redeemedEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["codeHint", "plan", "source", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "Payment Request",
+      "description": "Buyer-submitted Venmo payment verification request for @Brivs44 plan activation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["Starter", "Pro", "Ultimate"]
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["venmo"]
+        },
+        "venmoHandle": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "referenceCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "declined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "userEmail", "userName", "plan", "amountUsd", "paymentMethod", "venmoHandle", "referenceCode", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Saved user conversation thread in BRIVS AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["chat", "make", "research", "files"]
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "mode", "preview", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "Individual turn inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 25000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "Workflow": {
+      "title": "Workflow",
+      "description": "Repeatable AI workflow and step-by-step checklist.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "steps": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "goal", "category", "steps", "createdAt", "updatedAt"]
+    },
+    "PaperTrade": {
+      "title": "Paper Trade",
+      "description": "Simulated paper trade entry for Trading & Markets journal.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["Long", "Short"]
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "exitPrice": {
+          "type": "number"
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "pnl": {
+          "type": "number"
+        },
+        "setup": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tradeDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "symbol", "direction", "entryPrice", "exitPrice", "quantity", "pnl", "setup", "notes", "tradeDate", "createdAt", "updatedAt"]
+    },
+    "SavedArtifact": {
+      "title": "Saved Artifact",
+      "description": "Saved project plan, research brief, market report, or file summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["brand-project", "research-brief", "market-report", "file-summary"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 30000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "kind", "title", "summary", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, verified plan entitlement, and usage counters."
+    },
+    "/accessCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/AccessCode" },
+      "description": "Single-use SHA-256 hashed activation codes for Fourthwall and Venmo buyers."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Pending and processed Venmo payment verification requests."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-owned AI conversation threads."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside a user-owned conversation."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/Workflow" },
+      "description": "User-owned repeatable workflows and task checklists."
+    },
+    "/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/PaperTrade" },
+      "description": "User-owned paper trading journal entries."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/SavedArtifact" },
+      "description": "User-owned saved project blueprints, research briefs, market reports, and file summaries."
+    }
+  }
+}

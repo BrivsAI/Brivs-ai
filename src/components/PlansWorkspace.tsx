@@ -1,0 +1,768 @@
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { useWorkspace } from '../context/WorkspaceContext';
+import {
+  buildVenmoPayUrl,
+  generatePaymentReference,
+  getPlanDefinition,
+  PLAN_CATALOG,
+  VENMO_HANDLE,
+  type PaidPlanTier,
+} from '../utils/brivsHelpers';
+
+export function PlansWorkspace() {
+  const {
+    plan,
+    subscriptionStatus,
+    messagesUsed,
+    analysesUsed,
+    user,
+    isAdmin,
+    signIn,
+    signOut,
+    authError,
+    myPaymentRequests,
+    submitVenmoPaymentRequest,
+    redeemAccessCode,
+    adminPaymentRequests,
+    adminAccessCodes,
+    loadAdminConsoleData,
+    adminApprovePayment,
+    adminDeclinePayment,
+    adminGenerateAccessCodes,
+    adminRevokeAccessCode,
+  } = useWorkspace();
+
+  const currentDef = getPlanDefinition(plan);
+  const msgPct = Math.min(100, Math.round((messagesUsed / currentDef.monthlyMessages) * 100));
+  const analysisPct = Math.min(100, Math.round((analysesUsed / currentDef.monthlyAnalyses) * 100));
+
+  // Venmo Checkout State
+  const [checkoutPlan, setCheckoutPlan] = useState<PaidPlanTier | null>(null);
+  const [venmoHandleInput, setVenmoHandleInput] = useState('');
+  const [paymentRef, setPaymentRef] = useState(() => generatePaymentReference());
+  const [isSubmittingVenmo, setIsSubmittingVenmo] = useState(false);
+  const [venmoMessage, setVenmoMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  // Access Code Redemption State
+  const [codeInput, setCodeInput] = useState('');
+  const [isRedeeming, setIsRedeeming] = useState(false);
+  const [codeMessage, setCodeMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Admin Console State
+  const [genPlan, setGenPlan] = useState<PaidPlanTier>('Pro');
+  const [genSource, setGenSource] = useState<'fourthwall' | 'venmo' | 'gift'>('fourthwall');
+  const [genCount, setGenCount] = useState<number>(1);
+  const [isGeneratingCodes, setIsGeneratingCodes] = useState(false);
+  const [freshCodes, setFreshCodes] = useState<string[]>([]);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isAdmin) {
+      void loadAdminConsoleData();
+    }
+  }, [isAdmin, loadAdminConsoleData]);
+
+  const handleCopy = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(label);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      // Clipboard blocked in non-HTTPS contexts
+    }
+  };
+
+  const openVenmoCheckout = (tier: PaidPlanTier) => {
+    setCheckoutPlan(tier);
+    setPaymentRef(generatePaymentReference());
+    setVenmoMessage(null);
+  };
+
+  const handleSubmitVenmo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutPlan) return;
+    setVenmoMessage(null);
+    setIsSubmittingVenmo(true);
+    try {
+      await submitVenmoPaymentRequest(checkoutPlan, venmoHandleInput, paymentRef);
+      setVenmoHandleInput('');
+      setVenmoMessage({
+        type: 'ok',
+        text: `Request ${paymentRef} submitted. Once @${VENMO_HANDLE} confirms your Venmo payment, your ${checkoutPlan} plan unlocks automatically.`,
+      });
+    } catch (err) {
+      setVenmoMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to submit payment request.',
+      });
+    } finally {
+      setIsSubmittingVenmo(false);
+    }
+  };
+
+  const handleRedeemCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!codeInput.trim()) return;
+    setCodeMessage(null);
+    setIsRedeeming(true);
+    try {
+      const result = await redeemAccessCode(codeInput);
+      setCodeInput('');
+      setCodeMessage({
+        type: 'ok',
+        text: `Access code accepted. Your account is now active on the ${result.plan} plan.`,
+      });
+    } catch (err) {
+      setCodeMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not redeem access code.',
+      });
+    } finally {
+      setIsRedeeming(false);
+    }
+  };
+
+  const handleGenerateCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    setIsGeneratingCodes(true);
+    try {
+      const created = await adminGenerateAccessCodes(genPlan, genSource, genCount);
+      setFreshCodes(created);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to generate access codes.');
+    } finally {
+      setIsGeneratingCodes(false);
+    }
+  };
+
+  const selectedCheckoutDef = checkoutPlan
+    ? PLAN_CATALOG.find((p) => p.tier === checkoutPlan) ?? null
+    : null;
+
+  const venmoUrl = selectedCheckoutDef
+    ? buildVenmoPayUrl(
+        VENMO_HANDLE,
+        selectedCheckoutDef.priceUsd,
+        `${paymentRef} BRIVS AI ${selectedCheckoutDef.tier}`
+      )
+    : '';
+
+  return (
+    <div className="max-w-5xl mx-auto px-6 py-8 space-y-8">
+      <div className="space-y-1.5">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+          Membership Plans & Usage
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          Start with a free preview, then upgrade via Venmo (@{VENMO_HANDLE}) or redeem a Fourthwall access code—no API keys or downloads required.
+        </p>
+      </div>
+
+      {/* Account Sync & Usage Meters */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+        <div className="md:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              BRIVS AI Account
+            </h2>
+            {user ? (
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Signed in as{' '}
+                <span className="font-medium text-slate-900 dark:text-slate-100">{user.email}</span>
+                {isAdmin ? ' (Creator Admin).' : '. Your plan and workspace sync across devices.'}
+              </p>
+            ) : (
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Guest preview mode (5 quick demo calls). Sign in with Google to unlock your Free workspace and upgrade to a paid plan.
+              </p>
+            )}
+            {authError && (
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400 pt-1">
+                {authError}
+              </p>
+            )}
+          </div>
+          {user ? (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="self-start px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Sign Out
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signIn()}
+              className="self-start px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+            >
+              Sign in with Google
+            </button>
+          )}
+        </div>
+
+        <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Current Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier})
+            </h2>
+            <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {subscriptionStatus === 'active' ? 'Active membership' : 'Free trial limit'}
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Chat Messages</span>
+                <span className="font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+                  {messagesUsed} / {currentDef.monthlyMessages}
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-blue-600 rounded-full transition-all"
+                  style={{ width: `${msgPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-slate-600 dark:text-slate-400">
+                  Deep Analyses (Projects, Market Briefs, Research, Files)
+                </span>
+                <span className="font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+                  {analysesUsed} / {currentDef.monthlyAnalyses}
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-slate-900 dark:bg-slate-300 rounded-full transition-all"
+                  style={{ width: `${analysisPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3 Paid Membership Tiers */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {PLAN_CATALOG.map((item) => {
+          const isCurrent = item.tier === plan && subscriptionStatus === 'active';
+          const isSelectedForCheckout = checkoutPlan === item.tier;
+          return (
+            <div
+              key={item.tier}
+              className={`rounded-xl border p-6 flex flex-col justify-between gap-6 ${
+                isCurrent || isSelectedForCheckout
+                  ? 'bg-white dark:bg-slate-900 border-blue-600'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {item.audience}
+                  </p>
+                  <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                    {item.tier}
+                  </h3>
+                </div>
+
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-3xl font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {item.priceLabel}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {item.cadence}
+                  </span>
+                </div>
+
+                <div className="text-xs font-mono text-slate-600 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                  <p>{item.monthlyMessages.toLocaleString()} messages / mo</p>
+                  <p>{item.monthlyAnalyses.toLocaleString()} workspace analyses / mo</p>
+                </div>
+
+                <ul className="space-y-2 pt-1">
+                  {item.highlights.map((h) => (
+                    <li key={h} className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300">
+                      <Check className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{h}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <button
+                type="button"
+                disabled={isCurrent}
+                onClick={() => openVenmoCheckout(item.tier as PaidPlanTier)}
+                className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-colors ${
+                  isCurrent
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default'
+                    : 'bg-blue-600 text-white hover:bg-blue-700'
+                }`}
+              >
+                {isCurrent ? 'Active Plan' : `Pay ${item.priceLabel} via Venmo`}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Venmo @Brivs44 Checkout Panel */}
+      {selectedCheckoutDef && (
+        <section
+          aria-label="Venmo Payment Checkout"
+          className="bg-white dark:bg-slate-900 border border-blue-600/60 rounded-xl p-6 space-y-5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                Activate {selectedCheckoutDef.tier} ({selectedCheckoutDef.priceLabel}/mo) via Venmo
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Send your payment directly to <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">@{VENMO_HANDLE}</span> with the reference note below, then submit your Venmo @username.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCheckoutPlan(null)}
+              className="self-start text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400">1. Venmo Handle</p>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  @{VENMO_HANDLE}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('handle', `@${VENMO_HANDLE}`)}
+                  className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400">2. Exact Amount</p>
+              <p className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                ${selectedCheckoutDef.priceUsd.toFixed(2)}
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400">3. Payment Note</p>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {paymentRef}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('ref', `${paymentRef} BRIVS AI ${selectedCheckoutDef.tier}`)}
+                  className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{copiedField === 'ref' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={venmoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90"
+            >
+              <span>Open Venmo to Pay</span>
+              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+            </a>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Pre-fills @{VENMO_HANDLE}, amount, and reference note in Venmo.
+            </span>
+          </div>
+
+          {!user ? (
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-slate-700 dark:text-slate-300">
+                Sign in with Google before submitting so we can link the upgrade to your account.
+              </p>
+              <button
+                type="button"
+                onClick={() => void signIn()}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+              >
+                Sign in with Google
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitVenmo} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+              <div className="flex-1 space-y-1">
+                <label htmlFor="venmo-handle-input" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Your Venmo @username (so Brivs can match your transfer)
+                </label>
+                <input
+                  id="venmo-handle-input"
+                  type="text"
+                  value={venmoHandleInput}
+                  onChange={(e) => setVenmoHandleInput(e.target.value)}
+                  placeholder="@your-venmo-handle"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSubmittingVenmo || !venmoHandleInput.trim()}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                {isSubmittingVenmo && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                <span>I Sent Payment — Request Activation</span>
+              </button>
+            </form>
+          )}
+
+          {venmoMessage && (
+            <p
+              role="alert"
+              className={`text-sm ${
+                venmoMessage.type === 'ok'
+                  ? 'text-green-600 dark:text-green-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+            >
+              {venmoMessage.text}
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* User's Venmo Request History */}
+      {myPaymentRequests.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Your Venmo Activation Requests
+          </h2>
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+            {myPaymentRequests.map((req) => (
+              <li key={req.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="font-medium text-slate-900 dark:text-slate-100">
+                    {req.plan} Plan (${req.amountUsd}) · {req.venmoHandle}
+                  </p>
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    Ref: {req.referenceCode}
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-medium capitalize ${
+                    req.status === 'approved'
+                      ? 'text-green-600 dark:text-green-400'
+                      : req.status === 'declined'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {req.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Redeem Fourthwall / Creator Access Code */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <KeyRound className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Redeem a Fourthwall or Creator Access Code
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Bought a pass on Fourthwall or received an activation code from Brivs? Enter it here to unlock your plan immediately.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleRedeemCode} className="flex flex-col sm:flex-row gap-2.5">
+          <label htmlFor="access-code-input" className="sr-only">
+            Access code
+          </label>
+          <input
+            id="access-code-input"
+            type="text"
+            value={codeInput}
+            onChange={(e) => setCodeInput(e.target.value)}
+            placeholder="BRIVS-PRO-XXXX-XXXX"
+            className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm font-mono uppercase text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={isRedeeming || !codeInput.trim()}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+          >
+            {isRedeeming && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+            <span>{isRedeeming ? 'Activating...' : 'Redeem Code'}</span>
+          </button>
+        </form>
+
+        {codeMessage && (
+          <p
+            role="alert"
+            className={`text-sm ${
+              codeMessage.type === 'ok'
+                ? 'text-green-600 dark:text-green-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {codeMessage.text}
+          </p>
+        )}
+      </section>
+
+      {/* Creator Admin Console (Only visible to azelaicacid14@gmail.com) */}
+      {isAdmin && (
+        <section
+          aria-label="Creator Monetization Console"
+          className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-6 space-y-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-blue-600" aria-hidden="true" />
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  Creator Monetization Console
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Approve Venmo payments to @{VENMO_HANDLE} and generate single-use Fourthwall access codes.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAdminConsoleData()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          {adminError && (
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+              {adminError}
+            </p>
+          )}
+
+          {/* Venmo Payment Verification Queue */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Venmo Payment Requests
+            </h3>
+            {adminPaymentRequests.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                No Venmo activation requests submitted yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="text-left font-medium px-4 py-2.5">Member</th>
+                      <th className="text-left font-medium px-3 py-2.5">Venmo</th>
+                      <th className="text-left font-medium px-3 py-2.5">Plan</th>
+                      <th className="text-left font-medium px-3 py-2.5">Ref Note</th>
+                      <th className="text-left font-medium px-3 py-2.5">Status</th>
+                      <th className="text-right font-medium px-4 py-2.5">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {adminPaymentRequests.map((req) => (
+                      <tr key={req.id}>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {req.userName}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {req.userEmail}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-xs text-slate-700 dark:text-slate-300">
+                          {req.venmoHandle}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-slate-900 dark:text-slate-100">
+                          {req.plan} (${req.amountUsd})
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-xs text-slate-600 dark:text-slate-400">
+                          {req.referenceCode}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs capitalize">
+                          {req.status}
+                        </td>
+                        <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
+                          {req.status === 'pending' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void adminApprovePayment(req)}
+                                className="px-2.5 py-1 rounded bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+                              >
+                                Approve & Unlock
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void adminDeclinePayment(req.id)}
+                                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                Decline
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">Processed</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Fourthwall / Gift Access Code Generator */}
+          <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Generate Fourthwall / DM Access Codes
+            </h3>
+
+            <form onSubmit={handleGenerateCodes} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Plan Tier</span>
+                <select
+                  value={genPlan}
+                  onChange={(e) => setGenPlan(e.target.value as PaidPlanTier)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Starter">Starter ($12/mo)</option>
+                  <option value="Pro">Pro ($29/mo)</option>
+                  <option value="Ultimate">Ultimate ($59/mo)</option>
+                </select>
+              </label>
+
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Channel</span>
+                <select
+                  value={genSource}
+                  onChange={(e) => setGenSource(e.target.value as 'fourthwall' | 'venmo' | 'gift')}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="fourthwall">Fourthwall Storefront</option>
+                  <option value="venmo">Venmo Direct</option>
+                  <option value="gift">Friend / Promo Gift</option>
+                </select>
+              </label>
+
+              <label className="block text-xs">
+                <span className="text-slate-600 dark:text-slate-400">Quantity</span>
+                <select
+                  value={genCount}
+                  onChange={(e) => setGenCount(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                >
+                  <option value={1}>1 code</option>
+                  <option value={5}>5 codes</option>
+                  <option value={10}>10 codes</option>
+                </select>
+              </label>
+
+              <button
+                type="submit"
+                disabled={isGeneratingCodes}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                {isGeneratingCodes ? 'Generating...' : 'Generate Codes'}
+              </button>
+            </form>
+
+            {freshCodes.length > 0 && (
+              <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-blue-500/40 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Copy these codes now (only hashed fingerprints are stored in the database)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('freshCodes', freshCodes.join('\n'))}
+                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    {copiedField === 'freshCodes' ? 'Copied All' : 'Copy All'}
+                  </button>
+                </div>
+                <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                  {freshCodes.join('\n')}
+                </pre>
+              </div>
+            )}
+
+            {adminAccessCodes.length > 0 && (
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="text-left font-medium px-3 py-2">Code Hint</th>
+                      <th className="text-left font-medium px-3 py-2">Plan</th>
+                      <th className="text-left font-medium px-3 py-2">Channel</th>
+                      <th className="text-left font-medium px-3 py-2">Status</th>
+                      <th className="text-right font-medium px-3 py-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {adminAccessCodes.map((c) => (
+                      <tr key={c.id}>
+                        <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
+                          {c.codeHint}
+                        </td>
+                        <td className="px-3 py-2">{c.plan}</td>
+                        <td className="px-3 py-2 capitalize">{c.source}</td>
+                        <td className="px-3 py-2">
+                          <span className="capitalize">{c.status}</span>
+                          {c.redeemedEmail ? ` (${c.redeemedEmail})` : ''}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {c.status === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => void adminRevokeAccessCode(c.id)}
+                              className="text-red-600 dark:text-red-400 hover:underline"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

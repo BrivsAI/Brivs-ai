@@ -1,0 +1,6 @@
+{
+  "name": "BRIVS AI",
+  "description": "Your AI workspace created by Brivs — chat, create projects, run workflows, analyze markets, research topics, and work with files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

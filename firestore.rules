@@ -1,0 +1,414 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'azelaicacid14@gmail.com';
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'plan', 'theme', 'messagesUsed', 'analysesUsed', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'redeemedCodeId', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.plan in ['Free', 'Starter', 'Pro', 'Ultimate']
+      && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['trial', 'active', 'pending'])
+      && data.theme in ['light', 'dark']
+      && data.messagesUsed is int && data.messagesUsed >= 0 && data.messagesUsed <= 1000000
+      && data.analysesUsed is int && data.analysesUsed >= 0 && data.analysesUsed <= 1000000
+      && (!('redeemedCodeId' in data) || (data.redeemedCodeId is string && data.redeemedCodeId.size() <= 128))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessCode(data) {
+      return data.keys().hasAll([
+        'codeHint', 'plan', 'source', 'status', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'codeHint', 'plan', 'source', 'status', 'createdBy', 'redeemedBy', 'redeemedEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.codeHint is string && data.codeHint.size() >= 1 && data.codeHint.size() <= 32
+      && data.plan in ['Starter', 'Pro', 'Ultimate']
+      && data.source in ['venmo', 'fourthwall', 'gift']
+      && data.status in ['active', 'redeemed', 'revoked']
+      && isValidId(data.createdBy)
+      && (!('redeemedBy' in data) || isValidId(data.redeemedBy))
+      && (!('redeemedEmail' in data) || (data.redeemedEmail is string && data.redeemedEmail.size() >= 3 && data.redeemedEmail.size() <= 200))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+        'ownerId', 'userEmail', 'userName', 'plan', 'amountUsd', 'paymentMethod', 'venmoHandle', 'referenceCode', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'userEmail', 'userName', 'plan', 'amountUsd', 'paymentMethod', 'venmoHandle', 'referenceCode', 'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+      && data.plan in ['Starter', 'Pro', 'Ultimate']
+      && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 500
+      && data.paymentMethod in ['venmo']
+      && data.venmoHandle is string && data.venmoHandle.size() >= 2 && data.venmoHandle.size() <= 64
+      && data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 32
+      && data.status in ['pending', 'approved', 'declined']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'mode', 'preview', 'messageCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'title', 'mode', 'preview', 'messageCount', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.mode in ['chat', 'make', 'research', 'files']
+      && data.preview is string && data.preview.size() <= 300
+      && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'role', 'content', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.role in ['user', 'assistant']
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 25000
+      && data.createdAt is timestamp;
+    }
+
+    function isValidWorkflow(data) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'goal', 'category', 'steps', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'title', 'goal', 'category', 'steps', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.goal is string && data.goal.size() <= 500
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+      && data.steps is list && data.steps.size() <= 20
+      && (data.steps.size() == 0 || (
+        data.steps[0] is map
+        && data.steps[0].keys().hasAll(['id', 'title', 'done'])
+        && data.steps[0].keys().hasOnly(['id', 'title', 'done', 'note'])
+        && data.steps[0].id is string && data.steps[0].id.size() >= 1 && data.steps[0].id.size() <= 64
+        && data.steps[0].title is string && data.steps[0].title.size() >= 1 && data.steps[0].title.size() <= 240
+        && data.steps[0].done is bool
+        && (!('note' in data.steps[0]) || (data.steps[0].note is string && data.steps[0].note.size() <= 1000))
+      ))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPaperTrade(data) {
+      return data.keys().hasAll([
+        'ownerId', 'symbol', 'direction', 'entryPrice', 'exitPrice', 'quantity', 'pnl', 'setup', 'notes', 'tradeDate', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'symbol', 'direction', 'entryPrice', 'exitPrice', 'quantity', 'pnl', 'setup', 'notes', 'tradeDate', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20
+      && data.direction in ['Long', 'Short']
+      && data.entryPrice is number && data.entryPrice > 0
+      && data.exitPrice is number && data.exitPrice > 0
+      && data.quantity is number && data.quantity > 0
+      && data.pnl is number
+      && data.setup is string && data.setup.size() <= 120
+      && data.notes is string && data.notes.size() <= 2000
+      && data.tradeDate is string && data.tradeDate.size() >= 4 && data.tradeDate.size() <= 32
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedArtifact(data) {
+      return data.keys().hasAll([
+        'ownerId', 'kind', 'title', 'summary', 'content', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'kind', 'title', 'summary', 'content', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.kind in ['brand-project', 'research-brief', 'market-report', 'file-summary']
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.summary is string && data.summary.size() <= 1000
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 30000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().plan == 'Free'
+            && 'subscriptionStatus' in incoming()
+            && incoming().subscriptionStatus == 'trial'
+            && incoming().messagesUsed == 0
+            && incoming().analysesUsed == 0
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().messagesUsed >= existing().messagesUsed
+            && incoming().analysesUsed >= existing().analysesUsed
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'theme', 'messagesUsed', 'analysesUsed', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'subscriptionStatus', 'redeemedCodeId', 'updatedAt'
+            ])
+            && 'redeemedCodeId' in incoming()
+            && isValidId(incoming().redeemedCodeId)
+            && 'subscriptionStatus' in incoming()
+            && incoming().subscriptionStatus == 'active'
+            && exists(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId))
+            && get(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.status == 'active'
+            && incoming().plan == get(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.plan
+            && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.status == 'redeemed'
+            && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().redeemedCodeId)).data.redeemedBy == request.auth.uid
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /accessCodes/{codeId} {
+      allow get: if isValidId(codeId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(codeId)
+        && isAdmin()
+        && isValidAccessCode(incoming())
+        && incoming().status == 'active'
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(codeId)
+        && isVerified()
+        && isValidAccessCode(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().plan == existing().plan
+        && incoming().source == existing().source
+        && incoming().codeHint == existing().codeHint
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            existing().status == 'active'
+            && incoming().status == 'redeemed'
+            && 'redeemedBy' in incoming()
+            && incoming().redeemedBy == request.auth.uid
+            && 'redeemedEmail' in incoming()
+            && incoming().redeemedEmail == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'redeemedBy', 'redeemedEmail', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(codeId) && isAdmin();
+    }
+
+    match /paymentRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidPaymentRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPaymentRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(conversationId)
+        && isVerified()
+        && isValidConversation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(conversationId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidConversation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'preview', 'messageCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(conversationId) && isVerified() && existing().ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isVerified()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(conversationId)
+          && isVerified()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow create: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isVerified()
+          && isValidChatMessage(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isVerified()
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    match /workflows/{workflowId} {
+      allow get: if isValidId(workflowId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(workflowId)
+        && isVerified()
+        && isValidWorkflow(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workflowId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidWorkflow(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'goal', 'category', 'steps', 'updatedAt'
+        ]);
+      allow delete: if isValidId(workflowId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /trades/{tradeId} {
+      allow get: if isValidId(tradeId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(tradeId)
+        && isVerified()
+        && isValidPaperTrade(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tradeId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidPaperTrade(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'symbol', 'direction', 'entryPrice', 'exitPrice', 'quantity', 'pnl', 'setup', 'notes', 'tradeDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(tradeId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(projectId)
+        && isVerified()
+        && isValidSavedArtifact(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidSavedArtifact(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'summary', 'content', 'updatedAt'
+        ]);
+      allow delete: if isValidId(projectId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+  }
+}
