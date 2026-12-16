@@ -82,6 +82,17 @@ export interface AccessCodeItem {
   redeemedEmail?: string;
 }
 
+export interface AdminUserItem {
+  id: string;
+  displayName: string;
+  email: string;
+  plan: PlanTier;
+  subscriptionStatus: SubscriptionStatus;
+  messagesUsed: number;
+  analysesUsed: number;
+  createdAtLabel: string;
+}
+
 interface LocalStorageSnapshot {
   theme: 'light' | 'dark';
   messagesUsed: number;
@@ -228,7 +239,9 @@ interface WorkspaceContextValue {
 
   adminPaymentRequests: PaymentRequestItem[];
   adminAccessCodes: AccessCodeItem[];
+  adminUsers: AdminUserItem[];
   loadAdminConsoleData: () => Promise<void>;
+  adminSetUserPlan: (targetUserId: string, targetPlan: PlanTier) => Promise<void>;
   adminApprovePayment: (request: PaymentRequestItem) => Promise<void>;
   adminDeclinePayment: (request: PaymentRequestItem) => Promise<void>;
   adminGenerateAccessCodes: (
@@ -310,6 +323,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [myPaymentRequests, setMyPaymentRequests] = useState<PaymentRequestItem[]>([]);
   const [adminPaymentRequests, setAdminPaymentRequests] = useState<PaymentRequestItem[]>([]);
   const [adminAccessCodes, setAdminAccessCodes] = useState<AccessCodeItem[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserItem[]>([]);
 
   const [conversations, setConversations] = useState<ConversationThread[]>(initialLocal.conversations);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
@@ -401,6 +415,43 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             source: (data.source as AccessCodeItem['source']) || 'fourthwall',
             status: (data.status as AccessCodeItem['status']) || 'active',
             redeemedEmail: data.redeemedEmail ? String(data.redeemedEmail) : undefined,
+          };
+        })
+      );
+
+      // Firestore rules already restrict listing user profiles to the verified creator admin.
+      const usersQ = query(
+        collection(db, 'users'),
+        orderBy('createdAt', 'desc'),
+        limit(100)
+      );
+      const usersSnap = await getDocs(usersQ);
+      setAdminUsers(
+        usersSnap.docs.map((d) => {
+          const data = d.data();
+          const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+          const createdAtDate = createdAt && typeof createdAt.toDate === 'function'
+            ? createdAt.toDate()
+            : null;
+          const rawPlan = typeof data.plan === 'string' ? data.plan : 'Free';
+          const safePlan: PlanTier = ['Free', 'Starter', 'Pro', 'Ultimate'].includes(rawPlan)
+            ? (rawPlan as PlanTier)
+            : 'Free';
+          const rawStatus = typeof data.subscriptionStatus === 'string'
+            ? data.subscriptionStatus
+            : 'trial';
+          const safeStatus: SubscriptionStatus = ['trial', 'active', 'pending'].includes(rawStatus)
+            ? (rawStatus as SubscriptionStatus)
+            : 'trial';
+          return {
+            id: d.id,
+            displayName: String(data.displayName || 'BRIVS Member'),
+            email: String(data.email || ''),
+            plan: safePlan,
+            subscriptionStatus: safeStatus,
+            messagesUsed: Number(data.messagesUsed || 0),
+            analysesUsed: Number(data.analysesUsed || 0),
+            createdAtLabel: createdAtDate ? createdAtDate.toLocaleDateString() : '—',
           };
         })
       );
@@ -715,6 +766,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setMyPaymentRequests([]);
     setAdminPaymentRequests([]);
     setAdminAccessCodes([]);
+    setAdminUsers([]);
     setMessagesUsed(local.messagesUsed);
     setAnalysesUsed(local.analysesUsed);
     setConversations(local.conversations);
@@ -905,6 +957,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       return { plan: grantedPlan };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `accessCodes/${codeHash}`);
+    }
+  };
+
+  const adminSetUserPlan = async (targetUserId: string, targetPlan: PlanTier): Promise<void> => {
+    if (!isAdmin || !user || !targetUserId || targetUserId === user.uid) {
+      throw new Error('You cannot change this account from the admin console.');
+    }
+    if (!['Free', 'Starter', 'Pro', 'Ultimate'].includes(targetPlan)) {
+      throw new Error('Please choose a valid membership tier.');
+    }
+    const nextStatus: SubscriptionStatus = targetPlan === 'Free' ? 'trial' : 'active';
+    try {
+      await updateDoc(doc(db, 'users', targetUserId), {
+        plan: targetPlan,
+        subscriptionStatus: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) => prev.map((item) =>
+        item.id === targetUserId
+          ? { ...item, plan: targetPlan, subscriptionStatus: nextStatus }
+          : item
+      ));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+      throw err;
     }
   };
 
@@ -1325,7 +1402,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         redeemAccessCode,
         adminPaymentRequests,
         adminAccessCodes,
+        adminUsers,
         loadAdminConsoleData,
+        adminSetUserPlan,
         adminApprovePayment,
         adminDeclinePayment,
         adminGenerateAccessCodes,
