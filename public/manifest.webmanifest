@@ -1,0 +1,21 @@
+{
+  "name": "BRIVS AI",
+  "short_name": "BRIVS AI",
+  "description": "Your AI workstation created by Brivs — chat, design visuals, manage ops, and analyze live markets.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/brivs-icon.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg"
+    }
+  ]
+}

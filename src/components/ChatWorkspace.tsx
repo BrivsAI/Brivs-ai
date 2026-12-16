@@ -9,13 +9,17 @@ import {
   FileDown,
   Image as ImageIcon,
   Loader2,
+  Mic,
+  MicOff,
   Paperclip,
   Plus,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -144,10 +148,23 @@ export function ChatWorkspace() {
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [savedWorkflowTurnId, setSavedWorkflowTurnId] = useState<string | null>(null);
+  const [chatSearch, setChatSearch] = useState('');
+  const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sentPendingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+        .SpeechRecognition ||
+        (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+          .webkitSpeechRecognition
+    );
 
   useEffect(() => {
     try {
@@ -163,8 +180,105 @@ export function ChatWorkspace() {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
     };
   }, []);
+
+  const toggleVoiceInput = () => {
+    if (isListeningVoice && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListeningVoice(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    const RecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!RecognitionCtor) {
+      setErrorMsg('Voice dictation is not supported in this browser. Try Chrome, Edge, or Safari.');
+      return;
+    }
+
+    try {
+      const recognition = new RecognitionCtor();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
+      recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+          .map((r) => r[0]?.transcript || '')
+          .join(' ')
+          .trim();
+        if (transcript) {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        }
+      };
+      recognition.onerror = () => setIsListeningVoice(false);
+      recognition.onend = () => setIsListeningVoice(false);
+      recognitionRef.current = recognition;
+      setErrorMsg(null);
+      setIsListeningVoice(true);
+      recognition.start();
+    } catch {
+      setIsListeningVoice(false);
+      setErrorMsg('Microphone permission is unavailable right now.');
+    }
+  };
+
+  const handleEnhanceInputPrompt = async () => {
+    const trimmed = input.trim();
+    if (!trimmed || isEnhancingPrompt || isStreaming) return;
+    setErrorMsg(null);
+    setIsEnhancingPrompt(true);
+    try {
+      const res = await authFetch('/api/ai/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: trimmed,
+          mode: imageMode ? 'image' : 'chat',
+        }),
+      });
+      const data = (await res.json()) as { improvedPrompt?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to enhance prompt right now.');
+      }
+      if (data.improvedPrompt) {
+        setInput(data.improvedPrompt);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to enhance prompt.');
+    } finally {
+      setIsEnhancingPrompt(false);
+    }
+  };
 
   const toggleSpeakTurn = (turnId: string, content: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -520,13 +634,35 @@ export function ChatWorkspace() {
           </div>
         </div>
 
+        {conversations.length > 0 && (
+          <div className="hidden lg:block relative">
+            <Search
+              className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={chatSearch}
+              onChange={(e) => setChatSearch(e.target.value)}
+              placeholder="Filter chats..."
+              aria-label="Filter conversations"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-600"
+            />
+          </div>
+        )}
+
         <div className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-y-auto lg:flex-1">
           {conversations.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400 px-2 py-2 hidden lg:block">
               Your conversation history will appear here.
             </p>
           ) : (
-            conversations.map((conv) => {
+            conversations
+              .filter((c) => {
+                const q = chatSearch.trim().toLowerCase();
+                return !q || c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q);
+              })
+              .map((conv) => {
               const isSelected = conv.id === activeConversationId;
               return (
                 <div
@@ -937,6 +1073,41 @@ export function ChatWorkspace() {
                 <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">{imageMode ? 'Image: On' : 'Create Image'}</span>
               </button>
+              {speechSupported && (
+                <button
+                  type="button"
+                  aria-label={isListeningVoice ? 'Stop voice dictation' : 'Start voice dictation'}
+                  title={isListeningVoice ? 'Stop listening' : 'Speak prompt'}
+                  onClick={toggleVoiceInput}
+                  className={`h-10 w-10 rounded-xl border flex items-center justify-center transition-colors shrink-0 ${
+                    isListeningVoice
+                      ? 'border-red-500 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {isListeningVoice ? (
+                    <MicOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Mic className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+              {input.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnhanceInputPrompt()}
+                  disabled={isEnhancingPrompt || isStreaming}
+                  title="Polish & strengthen your prompt before sending"
+                  className="h-10 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {isEnhancingPrompt ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">Polish</span>
+                </button>
+              )}
               <label htmlFor="chat-message-input" className="sr-only">
                 Message BRIVS AI
               </label>

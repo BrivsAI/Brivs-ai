@@ -20,11 +20,13 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { BrivsLogo } from './components/BrivsLogo';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { CommandPalette } from './components/CommandPalette';
 import { CopilotWorkspace } from './components/CopilotWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FilesWorkspace } from './components/FilesWorkspace';
+import { FocusQuickCapture } from './components/FocusQuickCapture';
 import { HomeLaunchpad } from './components/HomeLaunchpad';
 import { ImagesWorkspace } from './components/ImagesWorkspace';
 import { MakeWorkspace } from './components/MakeWorkspace';
@@ -125,9 +127,7 @@ function WorkspaceShell() {
               onClick={() => selectView('home')}
               className="flex items-center gap-2.5 text-left whitespace-nowrap group"
             >
-              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-600 text-white text-xs font-bold tracking-tight shadow-xs">
-                B
-              </span>
+              <BrivsLogo className="w-7 h-7 shrink-0 shadow-xs" />
               <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 BRIVS AI
               </span>
@@ -296,6 +296,7 @@ function WorkspaceShell() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <FocusQuickCapture />
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}

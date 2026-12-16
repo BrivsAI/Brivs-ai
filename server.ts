@@ -1979,7 +1979,55 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     }
   });
 
-  // 19. Live Market OHLCV Chart Proxy (Yahoo Finance public chart API — no key required)
+  // 19. Prompt Enhancer (Turns rough user prompt into clear, high-signal prompt)
+  app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'message');
+      if (!guard) return;
+
+      const { prompt: rawPrompt, mode } = req.body as {
+        prompt?: string;
+        mode?: 'chat' | 'image';
+      };
+
+      const cleanPrompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Enter a short idea or prompt first.' });
+        return;
+      }
+
+      const targetType = mode === 'image' ? 'image generation' : 'AI assistant chat';
+      const sys =
+        'You rewrite rough user prompts into crisp, specific, high-signal prompts. Return ONLY the improved prompt text with zero quotes, no explanation, and no preamble.';
+      const instruction = `Rewrite and sharpen this rough ${targetType} prompt so the AI gives an extraordinary, concrete result (keep it concise, natural, and under 90 words):\n\n"${cleanPrompt.slice(0, 1200)}"`;
+
+      const improved = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: instruction,
+            system_instruction: sys,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: instruction },
+        ],
+      });
+
+      const finalPrompt = improved.trim().replace(/^["']|["']$/g, '');
+      recordCompletedUsage(guard);
+      res.json({ improvedPrompt: finalPrompt || cleanPrompt });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 20. Live Market OHLCV Chart Proxy (Yahoo Finance public chart API — no key required)
   async function fetchYahooChartCandles(symbolRaw: string, range = '3mo', interval = '1d') {
     const cleanSymbol = symbolRaw.trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
     if (!cleanSymbol) {

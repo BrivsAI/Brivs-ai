@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, Copy, Mail, Sparkles, X } from 'lucide-react';
+import { Check, Copy, Mail, X } from 'lucide-react';
 import { buildFeedbackMailto, FEEDBACK_EMAIL } from '../utils/brivsHelpers';
+import { BrivsLogo } from './BrivsLogo';
 
 interface UpdatesFeedbackModalProps {
   open: boolean;
@@ -9,20 +10,20 @@ interface UpdatesFeedbackModalProps {
 
 const RECENT_UPDATES: Array<{ area: string; note: string }> = [
   {
+    area: 'Voice Input, Prompt Polish & Focus Bar',
+    note: 'Speak prompts hands-free, polish rough prompts in 1 click, filter chats, and use the header Focus Timer & Quick Note Capture anywhere.',
+  },
+  {
+    area: 'Custom BRIVS AI Brand Icon',
+    note: 'Custom vector & high-res app icon across browser tabs, bookmarks, installable web app manifest, and sidebar.',
+  },
+  {
     area: 'Express Venmo & Access',
     note: 'Scannable QR checkout for @Brivs44, Instant 24h Pass on first submission, and automatic creator alerts.',
   },
   {
-    area: 'Smarter Chat & AI Controls',
-    note: 'One-click Make Shorter, Go Deeper, Action Checklist refinements, plus /deep, /plan, and /image shortcuts.',
-  },
-  {
-    area: 'Trading & Markets Lab',
-    note: 'Live Yahoo Finance charts & multi-ticker scanner, Options Greeks payoff lab, Monte Carlo & Kelly sizing.',
-  },
-  {
-    area: 'Notes, Email & Screen Copilot',
-    note: '4 AI note specialists, client CRM proposals, and interactive Screen Copilot follow-up Q&A.',
+    area: 'Smarter Chat, Trading & Screen Copilot',
+    note: 'Live Yahoo Finance charts, Options Greeks payoff lab, 4 AI note specialists, and Screen Copilot Q&A.',
   },
 ];
 
@@ -60,9 +61,7 @@ export function UpdatesFeedbackModal({ open, onClose }: UpdatesFeedbackModalProp
       <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 text-white">
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
-            </span>
+            <BrivsLogo className="w-8 h-8 shrink-0" />
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 Live Roadmap &amp; Feedback
