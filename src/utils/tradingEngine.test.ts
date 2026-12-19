@@ -219,3 +219,56 @@ test('simulateMonteCarloEquity computes positive expectancy, half-Kelly, and sim
   assert.ok(sim.best90th >= sim.medianEnding);
   assert.ok(sim.medianEnding >= sim.worst10th);
 });
+
+test('computeMarketPlaybook generates normalized probabilities, valid Long levels, and grades', async () => {
+  const { computeMarketPlaybook, scoreScannerRow } = await import('./tradingEngine');
+  const candles = parseMarketCsv(SAMPLE_MARKET_CSV);
+  const summary = analyzeMarketData(candles, 'SAMPLE');
+  const pb = computeMarketPlaybook(summary);
+
+  assert.equal(pb.direction, 'Long');
+  assert.ok(pb.confluenceScore > 20);
+  assert.ok(pb.stopLoss < pb.entryHigh);
+  assert.ok(pb.target1 > pb.entryLow);
+  assert.ok(pb.target2 > pb.target1);
+  assert.ok(pb.riskRewardRatio > 0);
+  const probSum = pb.scenarios.reduce((acc, s) => acc + s.probabilityPct, 0);
+  assert.equal(probSum, 100);
+  assert.equal(pb.factors.length, 6);
+  assert.ok(pb.executionRules.length >= 3);
+
+  const bullRow = scoreScannerRow({
+    ok: true,
+    price: 210,
+    sma20: 202,
+    sma50: 194,
+    rsi14: 61,
+    volumeRatio: 1.45,
+    dayChangePct: 1.8,
+  });
+  assert.equal(bullRow.verdict, 'Bullish');
+  assert.ok(bullRow.score >= 55);
+
+  const bearRow = scoreScannerRow({
+    ok: true,
+    price: 88,
+    sma20: 95,
+    sma50: 105,
+    rsi14: 38,
+    volumeRatio: 1.35,
+    dayChangePct: -2.1,
+  });
+  assert.equal(bearRow.verdict, 'Bearish');
+  assert.ok(bearRow.score <= -55);
+
+  const offlineRow = scoreScannerRow({
+    ok: false,
+    price: null,
+    sma20: null,
+    sma50: null,
+    rsi14: null,
+    volumeRatio: null,
+    dayChangePct: null,
+  });
+  assert.equal(offlineRow.grade, 'Wait');
+});

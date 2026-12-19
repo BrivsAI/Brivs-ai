@@ -22,6 +22,7 @@ import {
   generateAccessCode,
   hashAccessCode,
   maskAccessCode,
+  normalizePlanTier,
   PLAN_CATALOG,
   PROVISIONAL_PASS_HOURS,
   type PaidPlanTier,
@@ -82,15 +83,14 @@ export interface AccessCodeItem {
   redeemedEmail?: string;
 }
 
-export interface AdminUserItem {
-  id: string;
+export interface AdminMemberItem {
+  uid: string;
   displayName: string;
   email: string;
   plan: PlanTier;
   subscriptionStatus: SubscriptionStatus;
   messagesUsed: number;
   analysesUsed: number;
-  createdAtLabel: string;
 }
 
 interface LocalStorageSnapshot {
@@ -239,14 +239,18 @@ interface WorkspaceContextValue {
 
   adminPaymentRequests: PaymentRequestItem[];
   adminAccessCodes: AccessCodeItem[];
-  adminUsers: AdminUserItem[];
+  adminUsers: AdminMemberItem[];
   loadAdminConsoleData: () => Promise<void>;
-  adminSetUserPlan: (targetUserId: string, targetPlan: PlanTier) => Promise<void>;
   adminApprovePayment: (request: PaymentRequestItem) => Promise<void>;
   adminDeclinePayment: (request: PaymentRequestItem) => Promise<void>;
+  adminSetUserPlan: (
+    userId: string,
+    targetPlan: PlanTier,
+    status: SubscriptionStatus
+  ) => Promise<void>;
   adminGenerateAccessCodes: (
     plan: PaidPlanTier,
-    source: 'fourthwall' | 'venmo' | 'gift',
+    source: 'venmo' | 'gift',
     count: number
   ) => Promise<string[]>;
   adminRevokeAccessCode: (codeId: string) => Promise<void>;
@@ -291,7 +295,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const viewParam = params.get('view') as WorkspaceView | null;
       if (
         viewParam &&
-        ['home', 'chat', 'make', 'images', 'hub', 'workflows', 'trading', 'research', 'files', 'copilot', 'plans'].includes(viewParam)
+        ['home', 'chat', 'make', 'images', 'hub', 'workflows', 'trading', 'research', 'files', 'copilot', 'plans', 'admin'].includes(viewParam)
       ) {
         return viewParam;
       }
@@ -323,7 +327,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [myPaymentRequests, setMyPaymentRequests] = useState<PaymentRequestItem[]>([]);
   const [adminPaymentRequests, setAdminPaymentRequests] = useState<PaymentRequestItem[]>([]);
   const [adminAccessCodes, setAdminAccessCodes] = useState<AccessCodeItem[]>([]);
-  const [adminUsers, setAdminUsers] = useState<AdminUserItem[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminMemberItem[]>([]);
 
   const [conversations, setConversations] = useState<ConversationThread[]>(initialLocal.conversations);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
@@ -377,18 +381,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const reqQ = query(
         collection(db, 'paymentRequests'),
         orderBy('createdAt', 'desc'),
-        limit(50)
+        limit(100)
       );
       const reqSnap = await getDocs(reqQ);
       setAdminPaymentRequests(
         reqSnap.docs.map((d) => {
           const data = d.data();
+          const normPlan = normalizePlanTier(String(data.plan || 'Standard'));
           return {
             id: d.id,
             ownerId: String(data.ownerId || ''),
             userEmail: String(data.userEmail || ''),
             userName: String(data.userName || ''),
-            plan: (data.plan as PaidPlanTier) || 'Starter',
+            plan: (normPlan === 'Free' ? 'Standard' : normPlan) as PaidPlanTier,
             amountUsd: Number(data.amountUsd || 0),
             paymentMethod: 'venmo',
             venmoHandle: String(data.venmoHandle || ''),
@@ -402,56 +407,37 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const codeQ = query(
         collection(db, 'accessCodes'),
         orderBy('createdAt', 'desc'),
-        limit(50)
+        limit(100)
       );
       const codeSnap = await getDocs(codeQ);
       setAdminAccessCodes(
         codeSnap.docs.map((d) => {
           const data = d.data();
+          const normPlan = normalizePlanTier(String(data.plan || 'Standard'));
           return {
             id: d.id,
             codeHint: String(data.codeHint || ''),
-            plan: (data.plan as PaidPlanTier) || 'Starter',
-            source: (data.source as AccessCodeItem['source']) || 'fourthwall',
+            plan: (normPlan === 'Free' ? 'Standard' : normPlan) as PaidPlanTier,
+            source: (data.source as AccessCodeItem['source']) || 'venmo',
             status: (data.status as AccessCodeItem['status']) || 'active',
             redeemedEmail: data.redeemedEmail ? String(data.redeemedEmail) : undefined,
           };
         })
       );
 
-      // Firestore rules already restrict listing user profiles to the verified creator admin.
-      const usersQ = query(
-        collection(db, 'users'),
-        orderBy('createdAt', 'desc'),
-        limit(100)
-      );
+      const usersQ = query(collection(db, 'users'), limit(100));
       const usersSnap = await getDocs(usersQ);
       setAdminUsers(
         usersSnap.docs.map((d) => {
           const data = d.data();
-          const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
-          const createdAtDate = createdAt && typeof createdAt.toDate === 'function'
-            ? createdAt.toDate()
-            : null;
-          const rawPlan = typeof data.plan === 'string' ? data.plan : 'Free';
-          const safePlan: PlanTier = ['Free', 'Starter', 'Pro', 'Ultimate'].includes(rawPlan)
-            ? (rawPlan as PlanTier)
-            : 'Free';
-          const rawStatus = typeof data.subscriptionStatus === 'string'
-            ? data.subscriptionStatus
-            : 'trial';
-          const safeStatus: SubscriptionStatus = ['trial', 'active', 'pending'].includes(rawStatus)
-            ? (rawStatus as SubscriptionStatus)
-            : 'trial';
           return {
-            id: d.id,
+            uid: d.id,
             displayName: String(data.displayName || 'BRIVS Member'),
             email: String(data.email || ''),
-            plan: safePlan,
-            subscriptionStatus: safeStatus,
+            plan: normalizePlanTier(typeof data.plan === 'string' ? data.plan : 'Free'),
+            subscriptionStatus: (data.subscriptionStatus as SubscriptionStatus) || 'trial',
             messagesUsed: Number(data.messagesUsed || 0),
             analysesUsed: Number(data.analysesUsed || 0),
-            createdAtLabel: createdAtDate ? createdAtDate.toLocaleDateString() : '—',
           };
         })
       );
@@ -545,7 +531,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             ownerId: String(data.ownerId || ''),
             userEmail: String(data.userEmail || ''),
             userName: String(data.userName || ''),
-            plan: (data.plan as PaidPlanTier) || 'Starter',
+            plan: (normalizePlanTier(String(data.plan || 'Standard')) === 'Free'
+              ? 'Standard'
+              : normalizePlanTier(String(data.plan || 'Standard'))) as PaidPlanTier,
             amountUsd: Number(data.amountUsd || 0),
             paymentMethod: 'venmo',
             venmoHandle: String(data.venmoHandle || ''),
@@ -560,16 +548,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (profileData) {
-        const profPlan = typeof profileData.plan === 'string' ? profileData.plan : 'Free';
+        const normalizedProfPlan = normalizePlanTier(
+          typeof profileData.plan === 'string' ? profileData.plan : 'Free'
+        );
         const profSub = typeof profileData.subscriptionStatus === 'string' ? profileData.subscriptionStatus : 'trial';
-        const isValidPaid = PLAN_CATALOG.some((p) => p.tier === profPlan);
+        const isValidPaid = PLAN_CATALOG.some((p) => p.tier === normalizedProfPlan);
 
         if (isAdminAccount) {
           setPlanState('Ultimate');
           setSubscriptionStatus('active');
           setHasProvisionalPassActive(false);
         } else if (profSub === 'active' && isValidPaid) {
-          setPlanState(profPlan as PlanTier);
+          setPlanState(normalizedProfPlan);
           setSubscriptionStatus('active');
           setHasProvisionalPassActive(false);
         } else if (
@@ -579,7 +569,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           activePendingCreatedAtMs !== null &&
           Date.now() - activePendingCreatedAtMs <= PROVISIONAL_PASS_HOURS * 60 * 60 * 1000
         ) {
-          setPlanState(profPlan as PlanTier);
+          setPlanState(normalizedProfPlan);
           setSubscriptionStatus('pending');
           setHasProvisionalPassActive(true);
         } else {
@@ -755,6 +745,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setAuthError(err instanceof Error ? err.message : 'Sign in was cancelled or blocked.');
     }
   };
+
+  // Preload admin analytics so the Creator Admin Toolbar stays live everywhere
+  useEffect(() => {
+    if (isAdmin) {
+      void loadAdminConsoleData();
+    }
+  }, [isAdmin, loadAdminConsoleData]);
 
   const signOut = async () => {
     await signOutAccount();
@@ -933,7 +930,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       throw new Error('This access code has already been redeemed or revoked.');
     }
 
-    const grantedPlan = (data.plan as PaidPlanTier) || 'Starter';
+    const rawGranted = normalizePlanTier(String(data.plan || 'Standard'));
+    const grantedPlan = (rawGranted === 'Free' ? 'Standard' : rawGranted) as PaidPlanTier;
     const batch = writeBatch(db);
 
     batch.update(codeRef, {
@@ -957,31 +955,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       return { plan: grantedPlan };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `accessCodes/${codeHash}`);
-    }
-  };
-
-  const adminSetUserPlan = async (targetUserId: string, targetPlan: PlanTier): Promise<void> => {
-    if (!isAdmin || !user || !targetUserId || targetUserId === user.uid) {
-      throw new Error('You cannot change this account from the admin console.');
-    }
-    if (!['Free', 'Starter', 'Pro', 'Ultimate'].includes(targetPlan)) {
-      throw new Error('Please choose a valid membership tier.');
-    }
-    const nextStatus: SubscriptionStatus = targetPlan === 'Free' ? 'trial' : 'active';
-    try {
-      await updateDoc(doc(db, 'users', targetUserId), {
-        plan: targetPlan,
-        subscriptionStatus: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
-      setAdminUsers((prev) => prev.map((item) =>
-        item.id === targetUserId
-          ? { ...item, plan: targetPlan, subscriptionStatus: nextStatus }
-          : item
-      ));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
-      throw err;
     }
   };
 
@@ -1029,9 +1002,33 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const adminSetUserPlan = async (
+    userId: string,
+    targetPlan: PlanTier,
+    status: SubscriptionStatus
+  ) => {
+    if (!isAdmin) return;
+    try {
+      await updateDoc(doc(db, 'users', userId), {
+        plan: normalizePlanTier(targetPlan),
+        subscriptionStatus: status,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) =>
+        prev.map((m) =>
+          m.uid === userId
+            ? { ...m, plan: normalizePlanTier(targetPlan), subscriptionStatus: status }
+            : m
+        )
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+    }
+  };
+
   const adminGenerateAccessCodes = async (
     targetPlan: PaidPlanTier,
-    source: 'fourthwall' | 'venmo' | 'gift',
+    source: 'venmo' | 'gift',
     count: number
   ): Promise<string[]> => {
     if (!isAdmin || !user) return [];
@@ -1404,9 +1401,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         adminAccessCodes,
         adminUsers,
         loadAdminConsoleData,
-        adminSetUserPlan,
         adminApprovePayment,
         adminDeclinePayment,
+        adminSetUserPlan,
         adminGenerateAccessCodes,
         adminRevokeAccessCode,
         conversations,

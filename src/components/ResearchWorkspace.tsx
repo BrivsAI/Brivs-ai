@@ -12,7 +12,7 @@ interface ResearchSource {
 const SAMPLE_TOPICS = [
   'Compare print-on-demand vs bulk blanks for a small clothing brand',
   'How do beginner investors compare S&P 500 index ETFs?',
-  'Best ways to price digital memberships on Fourthwall',
+  'Best ways to grow a $5–$35/mo AI tool membership organically',
 ];
 
 export function ResearchWorkspace() {

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { GoogleGenAI } from '@google/genai';
@@ -16,6 +16,7 @@ import {
   OPENROUTER_FREE_MODEL,
   OPENROUTER_FREE_VISION_MODEL,
   resolveAspectDimensions,
+  resolveGeminiThinkingLevel,
   sanitizeSvgOutput,
   shouldFallbackFromGemini,
   streamOpenAiCompatibleChat,
@@ -31,7 +32,9 @@ import {
   type VerifiedFirebaseUser,
 } from './server/firebaseAuth.ts';
 import {
+  ADMIN_EMAIL,
   resolveEffectiveTier,
+  ServerAnalyticsTracker,
   TIER_LIMITS,
   UsageLimiter,
   type EffectiveTier,
@@ -43,6 +46,7 @@ const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 const usageLimiter = new UsageLimiter();
+const analyticsTracker = new ServerAnalyticsTracker();
 
 const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practical AI assistant inside the BRIVS AI workstation.
 
@@ -60,6 +64,7 @@ interface AccessGuardContext {
   key: string;
   tier: EffectiveTier;
   kind: UsageKind;
+  endpoint: string;
   verifiedUser: VerifiedFirebaseUser | null;
 }
 
@@ -119,11 +124,21 @@ async function authorizeAiRequest(
     return null;
   }
 
-  return { key, tier, kind, verifiedUser };
+  return { key, tier, kind, endpoint: req.path, verifiedUser };
 }
 
-function recordCompletedUsage(guard: AccessGuardContext): void {
+function recordCompletedUsage(
+  guard: AccessGuardContext,
+  meta?: { endpoint?: string; provider?: 'gemini' | 'groq' | 'openrouter'; usedFallback?: boolean }
+): void {
   usageLimiter.recordUsage(guard.key, guard.kind);
+  analyticsTracker.recordSuccess({
+    endpoint: meta?.endpoint || guard.endpoint || '/api/ai',
+    tier: guard.tier,
+    kind: guard.kind,
+    provider: meta?.provider || 'openrouter',
+    usedFallback: meta?.usedFallback,
+  });
   if (guard.verifiedUser) {
     void incrementFirestoreUsage(guard.verifiedUser, guard.kind);
   }
@@ -250,6 +265,43 @@ async function startServer() {
     });
   });
 
+  // Verified Admin-Only Live Analytics & Provider Telemetry
+  app.get('/api/admin/analytics', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!verifiedUser.email || verifiedUser.email.toLowerCase() !== ADMIN_EMAIL) {
+        res.status(403).json({ error: 'Creator admin access required.' });
+        return;
+      }
+      const config = getProviderConfig();
+      res.json({
+        ok: true,
+        analytics: analyticsTracker.snapshot(),
+        providers: {
+          gemini: Boolean(config.geminiKey?.trim()),
+          groq: Boolean(config.groqKey?.trim()),
+          openrouter: Boolean(config.openrouterKey?.trim()),
+          hf: Boolean(config.hfToken?.trim()),
+        },
+        models: {
+          gemini: 'gemini-4-hydrogen (adaptive thinking)',
+          groq: GROQ_TEXT_MODEL,
+          openrouter: OPENROUTER_FREE_MODEL,
+        },
+        billingAlerts: {
+          webhookConfigured: Boolean(process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim()),
+          emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+        },
+      });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
   // Automated Creator Notification for Venmo @Brivs44 upgrades
   app.post('/api/billing/notify-venmo', async (req: Request, res: Response) => {
     try {
@@ -276,7 +328,7 @@ async function startServer() {
 
       if (
         typeof plan !== 'string' ||
-        !['Starter', 'Pro', 'Ultimate'].includes(plan) ||
+        !['Standard', 'Starter', 'Pro', 'Ultimate'].includes(plan) ||
         typeof venmoHandle !== 'string' ||
         venmoHandle.trim().length < 2 ||
         typeof referenceCode !== 'string' ||
@@ -444,6 +496,8 @@ async function startServer() {
 
       let lastErr: unknown;
       let completed = false;
+      let activeProvider: 'gemini' | 'groq' | 'openrouter' = 'openrouter';
+      let usedFallback = false;
 
       for (const provider of providers) {
         let wroteDelta = false;
@@ -497,6 +551,13 @@ async function startServer() {
               model: 'gemini-4-hydrogen',
               input: inputBlocks,
               system_instruction: systemInstruction,
+              generation_config: {
+                thinking_level: resolveGeminiThinkingLevel({
+                  tier: guard.tier,
+                  depth,
+                  task: 'chat',
+                }),
+              },
               stream: true,
               store: false,
             });
@@ -508,6 +569,7 @@ async function startServer() {
                 res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
               }
             }
+            activeProvider = 'gemini';
             completed = true;
             break;
           }
@@ -525,6 +587,8 @@ async function startServer() {
                 res.write(`data: ${JSON.stringify({ delta })}\n\n`);
               },
             });
+            activeProvider = 'groq';
+            usedFallback = providers[0] !== 'groq';
             completed = true;
             break;
           }
@@ -543,6 +607,8 @@ async function startServer() {
                 res.write(`data: ${JSON.stringify({ delta })}\n\n`);
               },
             });
+            activeProvider = 'openrouter';
+            usedFallback = providers[0] !== 'openrouter';
             completed = true;
             break;
           }
@@ -561,11 +627,16 @@ async function startServer() {
         throw lastErr ?? new Error('Unable to complete the AI request.');
       }
 
-      recordCompletedUsage(guard);
+      recordCompletedUsage(guard, {
+        endpoint: '/api/ai/chat',
+        provider: activeProvider,
+        usedFallback,
+      });
       openSseHeaders();
       res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
       res.end();
     } catch (err) {
+      analyticsTracker.recordError();
       const { status, message } = formatProviderError(err, config);
       if (!res.headersSent) {
         res.status(status).json({ error: message });
@@ -849,6 +920,81 @@ Structure the brief with:
 
       recordCompletedUsage(guard);
       res.json({ brief });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 5b. Trading & Markets — AI War Room Actionable If-Then Trade Playbook
+  app.post('/api/ai/trade-playbook', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { symbol, style, riskPct, metrics, playbook } = req.body as {
+        symbol?: string;
+        style?: 'Day Trade' | 'Swing' | 'Position';
+        riskPct?: number;
+        metrics?: Record<string, unknown>;
+        playbook?: Record<string, unknown>;
+      };
+
+      if (!metrics || !playbook) {
+        res.status(400).json({ error: 'Load a chart ticker first so the AI War Room has market data and playbook metrics.' });
+        return;
+      }
+
+      const safeSymbol = (symbol || 'TICKER').toString().trim().toUpperCase().slice(0, 16);
+      const safeStyle = style === 'Day Trade' || style === 'Position' ? style : 'Swing';
+      const safeRisk = Number.isFinite(Number(riskPct)) ? Math.max(0.1, Math.min(5, Number(riskPct))) : 1;
+
+      const prompt = `You are BRIVS AI War Room — an elite, risk-first institutional trading strategist.
+Produce a sharp, direct, no-fluff **If-Then Game Plan** for ${safeSymbol} (${safeStyle} style, max ${safeRisk}% account risk per trade).
+
+Honest boundary: This is quantitative, educational decision-support analysis — NEVER claim guaranteed profits or certainty. Explicitly tell the trader to "Stand Aside" when edge is weak or choppy.
+
+Live Market Metrics:
+${JSON.stringify(metrics, null, 2).slice(0, 5000)}
+
+Quantitative Confluence Playbook:
+${JSON.stringify(playbook, null, 2).slice(0, 4000)}
+
+Structure your response crisply in Markdown with these exact 5 sections:
+### 1. Verdict & Conviction
+State the clear directional lean (Long / Short / Stand Aside), setup grade, and a 1-sentence reason why this setup either earns risk or deserves patience.
+
+### 2. Exact Trigger, Stop & Targets
+Give the exact **IF** trigger to enter, hard **Invalidation / Stop-Loss**, **Target 1** (partial trim + move stop to breakeven), and **Target 2** (runner). Reference the real prices from the playbook.
+
+### 3. Biggest Trap / Fakeout Risk
+Call out the #1 way retail traders get trapped on this exact chart (e.g., chasing RSI > 70, low-volume breakout, stop-hunt below support, short-squeeze bounce).
+
+### 4. Bull vs. Bear Scenario Odds
+Briefly compare the probability-weighted Bull, Base, and Bear paths and what price close flips the odds.
+
+### 5. Sizing & Discipline Check
+Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to follow on ${safeSymbol} today.`;
+
+      const plan = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'user', content: prompt },
+        ],
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ plan });
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });
@@ -1177,47 +1323,61 @@ User Request: ${question?.trim().slice(0, 1000) || 'Summarize this file simply, 
     }
   });
 
-  // 9. Image Studio — Prompt Enhancer (Groq / Gemini / OpenRouter)
+  // 9. Prompt Enhancer (Supports both Chat "Polish" and Image Studio "Enhance Prompt")
   app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
     const config = getProviderConfig();
     try {
       const guard = await authorizeAiRequest(req, res, 'message');
       if (!guard) return;
 
-      const { idea, style, mode } = req.body as {
+      const { idea, prompt: rawPrompt, style, mode } = req.body as {
         idea?: string;
+        prompt?: string;
         style?: string;
         mode?: string;
       };
-      if (!idea || !idea.trim()) {
-        res.status(400).json({ error: 'Enter a short image idea first.' });
+
+      const sourceText = (typeof rawPrompt === 'string' && rawPrompt.trim()) || (typeof idea === 'string' && idea.trim()) || '';
+      if (!sourceText) {
+        res.status(400).json({ error: 'Enter a short prompt or idea first.' });
         return;
       }
 
-      const prompt = `Rewrite this image idea into a vivid, crystal-clear visual description (2-3 sentences max, no preamble, no quotes).
-Idea: ${idea.trim().slice(0, 600)}
+      const isImageEnhance = Boolean(idea && idea.trim()) || mode === 'photo' || mode === 'graphic' || mode === 'image';
+      const system = isImageEnhance
+        ? 'You rewrite rough image ideas into vivid, clear visual prompts (2-3 sentences max). Return ONLY the improved prompt text with no quotes or preamble.'
+        : 'You rewrite rough user prompts into crisp, specific, high-signal prompts. Return ONLY the improved prompt text with zero quotes, no explanation, and no preamble.';
+
+      const prompt = isImageEnhance
+        ? `Rewrite this image idea into a vivid, crystal-clear visual description (2-3 sentences max, no preamble, no quotes).
+Idea: ${sourceText.slice(0, 800)}
 Style: ${style?.trim().slice(0, 120) || 'Modern editorial'}
 Output type: ${mode === 'photo' ? 'Photorealistic scene or product photography' : 'Clean layered graphic / logo / illustration'}
-Include composition, lighting/depth, focal point, and color balance.`;
+Include composition, lighting/depth, focal point, and color balance.`
+        : `Rewrite and sharpen this rough AI assistant prompt so the AI gives an extraordinary, concrete result (keep it concise, natural, and under 90 words):\n\n"${sourceText.slice(0, 1200)}"`;
 
-      const enhancedPrompt = await runTextWithFallback({
+      const improved = await runTextWithFallback({
         geminiRun: async (ai) => {
           const interaction = await ai.interactions.create({
             model: 'gemini-4-hydrogen',
             input: prompt,
-            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            system_instruction: system,
             store: false,
           });
           return interaction.output_text || '';
         },
         fallbackMessages: [
-          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'system', content: system },
           { role: 'user', content: prompt },
         ],
       });
 
+      const finalPrompt = improved.trim().replace(/^["']|["']$/g, '') || sourceText;
       recordCompletedUsage(guard);
-      res.json({ enhancedPrompt: enhancedPrompt.trim() });
+      res.json({
+        enhancedPrompt: finalPrompt,
+        improvedPrompt: finalPrompt,
+      });
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });
@@ -1556,12 +1716,26 @@ Structure with:
         return;
       }
 
-      const modeInstruction =
-        focusMode === 'trading'
-          ? 'Focus on visible charts, price levels, indicators, timeframes, order/risk panels, and structural invalidation (educational analysis only).'
-          : focusMode === 'tasks'
-          ? 'Extract actionable tasks, open loops, deadlines, or data rows visible on screen into clear checklist steps.'
-          : 'Describe what is visible in the shared browser tab or window and give exact, plain-English next steps the user should click or do.';
+      const isTradingMode = focusMode === 'trading';
+      const modeInstruction = isTradingMode
+        ? 'Focus on visible charts, price levels, indicators, timeframes, order/risk panels, fakeout/trap risk, and structural invalidation. Return an honest, risk-first educational if-then trade read (never promise guaranteed profit; recommend Stand Aside if unclear).'
+        : focusMode === 'tasks'
+        ? 'Extract actionable tasks, open loops, deadlines, or data rows visible on screen into clear checklist steps.'
+        : 'Describe what is visible in the shared browser tab or window and give exact, plain-English next steps the user should click or do.';
+
+      const tradingReadShape = isTradingMode
+        ? `,
+  "tradeRead": {
+    "bias": "Bullish | Bearish | Stand Aside",
+    "convictionPct": 68,
+    "setupGrade": "A+ | A | B | C | Wait",
+    "entryZone": "exact price zone or trigger seen on chart (or 'Wait for breakout')",
+    "invalidation": "exact stop / invalidation price or level",
+    "targets": "T1 / T2 levels visible on chart",
+    "ifThenPlan": "1 crisp sentence: If X happens, do Y; if Z breaks, stand aside.",
+    "trapWarning": "1 crisp sentence on the biggest fakeout or trap visible here"
+  }`
+        : '';
 
       const promptText = `You are BRIVS Screen Copilot observing a frame from the user's shared browser tab or desktop window.
 Mode: ${modeInstruction}
@@ -1573,8 +1747,54 @@ Respond strictly with valid JSON matching this shape:
   "observations": ["bullet 1", "bullet 2", "bullet 3"],
   "nextActions": ["exact step 1", "exact step 2", "exact step 3"],
   "workflowTitle": "short title if turned into a workflow",
-  "workflowSteps": ["actionable checklist step 1", "actionable checklist step 2"]
+  "workflowSteps": ["actionable checklist step 1", "actionable checklist step 2"]${tradingReadShape}
 }`;
+
+      const responseSchema: Record<string, unknown> = {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          observations: { type: 'array', items: { type: 'string' } },
+          nextActions: { type: 'array', items: { type: 'string' } },
+          workflowTitle: { type: 'string' },
+          workflowSteps: { type: 'array', items: { type: 'string' } },
+          ...(isTradingMode
+            ? {
+                tradeRead: {
+                  type: 'object',
+                  properties: {
+                    bias: { type: 'string' },
+                    convictionPct: { type: 'number' },
+                    setupGrade: { type: 'string' },
+                    entryZone: { type: 'string' },
+                    invalidation: { type: 'string' },
+                    targets: { type: 'string' },
+                    ifThenPlan: { type: 'string' },
+                    trapWarning: { type: 'string' },
+                  },
+                  required: [
+                    'bias',
+                    'convictionPct',
+                    'setupGrade',
+                    'entryZone',
+                    'invalidation',
+                    'targets',
+                    'ifThenPlan',
+                    'trapWarning',
+                  ],
+                },
+              }
+            : {}),
+        },
+        required: [
+          'summary',
+          'observations',
+          'nextActions',
+          'workflowTitle',
+          'workflowSteps',
+          ...(isTradingMode ? ['tradeRead'] : []),
+        ],
+      };
 
       const rawText = await runTextWithFallback({
         geminiRun: async (ai) => {
@@ -1589,17 +1809,7 @@ Respond strictly with valid JSON matching this shape:
             response_format: {
               type: 'text',
               mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  summary: { type: 'string' },
-                  observations: { type: 'array', items: { type: 'string' } },
-                  nextActions: { type: 'array', items: { type: 'string' } },
-                  workflowTitle: { type: 'string' },
-                  workflowSteps: { type: 'array', items: { type: 'string' } },
-                },
-                required: ['summary', 'observations', 'nextActions', 'workflowTitle', 'workflowSteps'],
-              },
+              schema: responseSchema,
             },
           });
           return interaction.output_text || '{}';
@@ -1618,7 +1828,52 @@ Respond strictly with valid JSON matching this shape:
         visionImage: { mimeType, base64Data: imageBase64 },
       });
 
-      const parsed = extractJsonObject(rawText);
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = extractJsonObject(rawText) as Record<string, unknown>;
+      } catch {
+        const cleanLines = rawText
+          .split('\n')
+          .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+          .filter((l) => l.length > 8);
+        parsed = {
+          summary: cleanLines[0] || rawText.trim().slice(0, 320) || 'Screen snapshot analyzed.',
+          observations: cleanLines.slice(1, 4),
+          nextActions: cleanLines.slice(4, 7).length > 0 ? cleanLines.slice(4, 7) : ['Switch focus mode to Trading Chart & Levels Vision and re-analyze for exact levels.'],
+          workflowTitle: isTradingMode ? 'Chart Trade Plan' : 'Screen Copilot Action Plan',
+          workflowSteps: cleanLines.slice(1, 4),
+          ...(isTradingMode
+            ? {
+                tradeRead: {
+                  bias: 'Stand Aside',
+                  convictionPct: 50,
+                  setupGrade: 'Wait',
+                  entryZone: 'Review chart notes below',
+                  invalidation: 'Below nearest swing pivot',
+                  targets: 'Nearest key S/R zone',
+                  ifThenPlan: (cleanLines[0] || 'Confirm structure on your chart before entering.').slice(0, 260),
+                  trapWarning: 'Fallback text read used — click Analyze Frame Now again for full structured levels.',
+                },
+              }
+            : {}),
+        };
+      }
+      if (isTradingMode && parsed.tradeRead && typeof parsed.tradeRead === 'object') {
+        const tr = parsed.tradeRead as Record<string, unknown>;
+        const rawConviction = Number(tr.convictionPct);
+        parsed.tradeRead = {
+          bias: String(tr.bias || 'Stand Aside').slice(0, 40),
+          convictionPct: Number.isFinite(rawConviction)
+            ? Math.max(0, Math.min(100, Math.round(rawConviction)))
+            : 50,
+          setupGrade: String(tr.setupGrade || 'Wait').slice(0, 10),
+          entryZone: String(tr.entryZone || 'Wait for clear level').slice(0, 180),
+          invalidation: String(tr.invalidation || 'Below nearest structural pivot').slice(0, 180),
+          targets: String(tr.targets || 'Nearest range edge / liquidity zone').slice(0, 180),
+          ifThenPlan: String(tr.ifThenPlan || '').slice(0, 320),
+          trapWarning: String(tr.trapWarning || '').slice(0, 320),
+        };
+      }
       recordCompletedUsage(guard);
       res.json(parsed);
     } catch (err) {
@@ -1979,53 +2234,6 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     }
   });
 
-  // 19. Prompt Enhancer (Turns rough user prompt into clear, high-signal prompt)
-  app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
-    const config = getProviderConfig();
-    try {
-      const guard = await authorizeAiRequest(req, res, 'message');
-      if (!guard) return;
-
-      const { prompt: rawPrompt, mode } = req.body as {
-        prompt?: string;
-        mode?: 'chat' | 'image';
-      };
-
-      const cleanPrompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
-      if (!cleanPrompt) {
-        res.status(400).json({ error: 'Enter a short idea or prompt first.' });
-        return;
-      }
-
-      const targetType = mode === 'image' ? 'image generation' : 'AI assistant chat';
-      const sys =
-        'You rewrite rough user prompts into crisp, specific, high-signal prompts. Return ONLY the improved prompt text with zero quotes, no explanation, and no preamble.';
-      const instruction = `Rewrite and sharpen this rough ${targetType} prompt so the AI gives an extraordinary, concrete result (keep it concise, natural, and under 90 words):\n\n"${cleanPrompt.slice(0, 1200)}"`;
-
-      const improved = await runTextWithFallback({
-        geminiRun: async (ai) => {
-          const interaction = await ai.interactions.create({
-            model: 'gemini-4-hydrogen',
-            input: instruction,
-            system_instruction: sys,
-            store: false,
-          });
-          return interaction.output_text || '';
-        },
-        fallbackMessages: [
-          { role: 'system', content: sys },
-          { role: 'user', content: instruction },
-        ],
-      });
-
-      const finalPrompt = improved.trim().replace(/^["']|["']$/g, '');
-      recordCompletedUsage(guard);
-      res.json({ improvedPrompt: finalPrompt || cleanPrompt });
-    } catch (err) {
-      const { status, message } = formatProviderError(err, config);
-      res.status(status).json({ error: message });
-    }
-  });
 
   // 20. Live Market OHLCV Chart Proxy (Yahoo Finance public chart API — no key required)
   async function fetchYahooChartCandles(symbolRaw: string, range = '3mo', interval = '1d') {
@@ -2180,6 +2388,22 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     }
   });
 
+  // Global Express error handler — keeps API errors as clean JSON and prevents crashes
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    analyticsTracker.recordError();
+    const message = err instanceof Error ? err.message : 'Unexpected server error.';
+    console.error(`[BRIVS AI Error] ${req.method} ${req.path}:`, message);
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      res.status(500).json({ error: 'Temporary server error. Please try again.' });
+      return;
+    }
+    res.status(500).send('Temporary server error. Please refresh the page.');
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2200,8 +2424,41 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`BRIVS AI server running on http://0.0.0.0:${PORT}`);
+  });
+
+  // Prevent sporadic 502s behind Render / reverse proxy load balancers
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[BRIVS AI] Received ${signal}. Closing server gracefully...`);
+    server.close(() => {
+      console.log('[BRIVS AI] Server closed cleanly.');
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error('[BRIVS AI] Forced exit after graceful shutdown timeout.');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+  process.on('unhandledRejection', (reason) => {
+    analyticsTracker.recordError();
+    console.error('[BRIVS AI] Unhandled promise rejection (server kept alive):', reason);
+  });
+
+  process.on('uncaughtException', (err) => {
+    analyticsTracker.recordError();
+    console.error('[BRIVS AI] Uncaught exception:', err);
+    gracefulShutdown('uncaughtException');
   });
 }
 

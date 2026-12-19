@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
   Download,
   Loader2,
   Plus,
   RefreshCw,
   Search,
+  Shield,
+  Target,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -18,6 +21,7 @@ import {
   calculateJournalStats,
   calculatePaperTradePnl,
   calculatePositionSize,
+  computeMarketPlaybook,
   computeOptionsPayoff,
   exportTradesToCsv,
   type BacktestStrategyId,
@@ -27,12 +31,14 @@ import {
   parseMarketCsv,
   runStrategyBacktest,
   SAMPLE_MARKET_CSV,
+  scoreScannerRow,
   simulateMonteCarloEquity,
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
 
 type TradingTab =
   | 'analyzer'
+  | 'playbook'
   | 'scanner'
   | 'backtest'
   | 'options'
@@ -739,6 +745,14 @@ export function TradingWorkspace() {
   const [mcRiskPct, setMcRiskPct] = useState('1.5');
   const [mcTrades, setMcTrades] = useState('60');
 
+  // Tab: AI Playbook & War Room
+  const [warRoomStyle, setWarRoomStyle] = useState<'Day Trade' | 'Swing' | 'Position'>('Swing');
+  const [warRoomRiskPct, setWarRoomRiskPct] = useState('1');
+  const [warRoomPlan, setWarRoomPlan] = useState('');
+  const [isGeneratingWarRoom, setIsGeneratingWarRoom] = useState(false);
+  const [warRoomError, setWarRoomError] = useState<string | null>(null);
+  const [playbookSavedMsg, setPlaybookSavedMsg] = useState<string | null>(null);
+
   useEffect(() => {
     try {
       localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(watchlist));
@@ -746,6 +760,25 @@ export function TradingWorkspace() {
       // Ignore storage quota errors
     }
   }, [watchlist]);
+
+  const playbook = useMemo(() => (summary ? computeMarketPlaybook(summary) : null), [summary]);
+
+  const scoredScannerRows = useMemo(
+    () => scannerRows.map((row) => ({ ...row, signal: scoreScannerRow(row) })),
+    [scannerRows]
+  );
+
+  const topBullSetup = useMemo(() => {
+    const candidates = scoredScannerRows.filter((r) => r.ok && r.signal.verdict === 'Bullish');
+    candidates.sort((a, b) => b.signal.score - a.signal.score);
+    return candidates[0] ?? null;
+  }, [scoredScannerRows]);
+
+  const topBearSetup = useMemo(() => {
+    const candidates = scoredScannerRows.filter((r) => r.ok && r.signal.verdict === 'Bearish');
+    candidates.sort((a, b) => a.signal.score - b.signal.score);
+    return candidates[0] ?? null;
+  }, [scoredScannerRows]);
 
   const journalStats = useMemo(() => calculateJournalStats(trades), [trades]);
 
@@ -1217,8 +1250,86 @@ export function TradingWorkspace() {
     }
   };
 
+  const handleLoadPlaybookIntoRisk = () => {
+    if (!playbook || !summary) return;
+    const entryMid = (playbook.entryLow + playbook.entryHigh) / 2;
+    setRiskSymbol(liveSymbol.trim().toUpperCase() || 'TICKER');
+    setRiskDirection(playbook.direction === 'Short' ? 'Short' : 'Long');
+    setRiskEntry(entryMid.toFixed(2));
+    setRiskStop(playbook.stopLoss.toFixed(2));
+    setRiskTarget(playbook.target2.toFixed(2));
+    setRiskPct(warRoomRiskPct || '1');
+    setRiskNotice(`Loaded ${liveSymbol.trim().toUpperCase() || 'chart'} ${playbook.direction === 'Short' ? 'Short' : 'Long'} playbook levels into the position sizer.`);
+    setTab('risk');
+  };
+
+  const handleSavePlaybookToWatchlist = () => {
+    if (!playbook || !summary) return;
+    const sym = (liveSymbol || 'TICKER').trim().toUpperCase();
+    const entry: WatchlistEntry = {
+      id: `wl_${Date.now()}`,
+      symbol: sym,
+      bias:
+        playbook.direction === 'Long'
+          ? 'Bullish'
+          : playbook.direction === 'Short'
+          ? 'Bearish'
+          : 'Neutral',
+      support: `$${(summary.supportLevels[summary.supportLevels.length - 1] ?? playbook.entryLow).toFixed(2)}`,
+      resistance: `$${(summary.resistanceLevels[0] ?? playbook.target1).toFixed(2)}`,
+      invalidation: `$${playbook.stopLoss.toFixed(2)}`,
+      notes: `${playbook.grade} (${playbook.confluenceScore >= 0 ? '+' : ''}${playbook.confluenceScore}) — ${playbook.actionHeadline}`,
+    };
+    setWatchlist((prev) => [entry, ...prev.filter((w) => w.symbol !== sym)].slice(0, 20));
+    setPlaybookSavedMsg(`Saved ${sym} (${playbook.grade}) to Watchlist.`);
+    window.setTimeout(() => setPlaybookSavedMsg(null), 3500);
+  };
+
+  const handleGenerateWarRoom = async () => {
+    if (!summary || !playbook || isGeneratingWarRoom) return;
+    setWarRoomError(null);
+    setIsGeneratingWarRoom(true);
+    try {
+      const res = await authFetch('/api/ai/trade-playbook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: liveSymbol.trim().toUpperCase() || 'TICKER',
+          style: warRoomStyle,
+          riskPct: Number.parseFloat(warRoomRiskPct) || 1,
+          metrics: {
+            latestClose: summary.latestClose,
+            periodChangePct: summary.periodChangePct,
+            sma20: summary.sma20,
+            sma50: summary.sma50,
+            ema9: summary.ema9,
+            ema21: summary.ema21,
+            rsi14: summary.rsi14,
+            atr14: summary.atr14,
+            macd: summary.macd,
+            macdSignal: summary.macdSignal,
+            volumeRatio: summary.volumeRatio,
+            supportLevels: summary.supportLevels,
+            resistanceLevels: summary.resistanceLevels,
+            trendContext: summary.trendContext,
+          },
+          playbook,
+        }),
+      });
+      const data = (await res.json()) as { plan?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not generate AI War Room game plan.');
+      setWarRoomPlan(data.plan || '');
+      await incrementUsage('analysis');
+    } catch (err) {
+      setWarRoomError(err instanceof Error ? err.message : 'Unable to reach AI War Room.');
+    } finally {
+      setIsGeneratingWarRoom(false);
+    }
+  };
+
   const TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Chart & Technicals' },
+    { id: 'playbook', label: 'AI Playbook & Signals' },
     { id: 'scanner', label: 'Live Scanner' },
     { id: 'backtest', label: 'Backtest Lab' },
     { id: 'options', label: 'Options Lab' },
@@ -1356,6 +1467,74 @@ export function TradingWorkspace() {
 
           {summary && (
             <>
+              {playbook && (
+                <div className="bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900/70 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-4 flex-wrap">
+                    <div className="shrink-0">
+                      <p className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                        Live Signal Verdict
+                      </p>
+                      <p className="text-lg font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                        <span
+                          className={
+                            playbook.direction === 'Long'
+                              ? 'text-green-600 dark:text-green-400'
+                              : playbook.direction === 'Short'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }
+                        >
+                          {playbook.bias}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="h-9 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" aria-hidden="true" />
+                    <div className="flex items-center gap-5 shrink-0">
+                      <div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Score</p>
+                        <p className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {playbook.confluenceScore >= 0 ? '+' : ''}
+                          {playbook.confluenceScore}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Grade</p>
+                        <p className="text-base font-bold font-mono text-slate-900 dark:text-slate-100">
+                          {playbook.grade}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">R:R</p>
+                        <p className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          1:{playbook.riskRewardRatio}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md">
+                      {playbook.actionHeadline}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTab('playbook')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
+                    >
+                      <Target className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Open Full Playbook</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLoadPlaybookIntoRisk}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    >
+                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Size This Trade</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
                   <p className="text-xs text-slate-500 dark:text-slate-400">Latest Close</p>
@@ -1695,6 +1874,388 @@ export function TradingWorkspace() {
         </div>
       )}
 
+      {/* TAB: AI PLAYBOOK & SIGNALS (CONFLUENCE ENGINE + SCENARIOS + WAR ROOM) */}
+      {tab === 'playbook' && (
+        <div className="space-y-6">
+          {!summary || !playbook ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  Load a Live Ticker to Build Its AI Playbook
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                  BRIVS runs a 6-factor confluence model, grades the setup (A+ to Wait), calculates Bull/Base/Bear odds, maps exact Entry / Stop / Target R:R levels, and builds an AI War Room if-then game plan.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {['SPY', 'NVDA', 'BTC-USD'].map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    disabled={isFetchingLive}
+                    onClick={() => {
+                      setLiveSymbol(sym);
+                      void handleFetchLiveChart(sym);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isFetchingLive ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Analyze {sym}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={loadSampleDataset}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  Load Sample Dataset
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Quick Ticker Switcher + Save Confirmation */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100">
+                    {liveSymbol.trim().toUpperCase() || 'DATA'}
+                  </span>
+                  <span className="text-sm font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    ${summary.latestClose.toFixed(2)}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Educational decision-support playbook — always respect your hard stop.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {['SPY', 'QQQ', 'NVDA', 'AAPL', 'TSLA', 'BTC-USD'].map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      disabled={isFetchingLive}
+                      onClick={() => void handleFetchLiveChart(sym)}
+                      className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Confluence Headline Metrics */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Confluence Score</p>
+                  <p
+                    className={`text-2xl font-bold font-mono tabular-nums ${
+                      playbook.confluenceScore >= 24
+                        ? 'text-green-600 dark:text-green-400'
+                        : playbook.confluenceScore <= -24
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {playbook.confluenceScore >= 0 ? '+' : ''}
+                    {playbook.confluenceScore}
+                    <span className="text-xs font-normal text-slate-400 ml-1">/ 100</span>
+                  </p>
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{playbook.bias}</p>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Setup Grade</p>
+                  <p className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {playbook.grade}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Action: <span className="font-semibold text-slate-900 dark:text-slate-100">{playbook.direction}</span>
+                  </p>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Model Confidence</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {playbook.confidencePct}%
+                  </p>
+                  <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden mt-1">
+                    <div
+                      className={`h-full rounded-full ${
+                        playbook.direction === 'Long'
+                          ? 'bg-green-600'
+                          : playbook.direction === 'Short'
+                          ? 'bg-red-600'
+                          : 'bg-blue-600'
+                      }`}
+                      style={{ width: `${playbook.confidencePct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Reward : Risk (T2)</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    1 : {playbook.riskRewardRatio}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    Breakeven win rate: {playbook.breakevenWinRatePct}%
+                  </p>
+                </div>
+              </div>
+
+              {/* Action Plan + Probability Scenarios */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                        Actionable If-Then Trade Plan
+                      </p>
+                      <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                        {playbook.actionHeadline}
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleLoadPlaybookIntoRisk}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap"
+                      >
+                        Load into Position Sizer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSavePlaybookToWatchlist}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        Save to Watchlist
+                      </button>
+                    </div>
+                  </div>
+
+                  {playbookSavedMsg && (
+                    <p className="text-xs font-medium text-green-600 dark:text-green-400">
+                      {playbookSavedMsg}
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Entry Zone</p>
+                      <p className="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                        ${playbook.entryLow.toFixed(2)}–${playbook.entryHigh.toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/50 dark:bg-red-950/20 p-3">
+                      <p className="text-[11px] text-red-600 dark:text-red-400">Hard Stop-Loss</p>
+                      <p className="text-sm font-bold font-mono tabular-nums text-red-700 dark:text-red-300 mt-1">
+                        ${playbook.stopLoss.toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-green-200 dark:border-green-900/60 bg-green-50/50 dark:bg-green-950/20 p-3">
+                      <p className="text-[11px] text-green-700 dark:text-green-400">Target 1 (Trim)</p>
+                      <p className="text-sm font-bold font-mono tabular-nums text-green-700 dark:text-green-300 mt-1">
+                        ${playbook.target1.toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-green-200 dark:border-green-900/60 bg-green-50/50 dark:bg-green-950/20 p-3">
+                      <p className="text-[11px] text-green-700 dark:text-green-400">Target 2 (Runner)</p>
+                      <p className="text-sm font-bold font-mono tabular-nums text-green-700 dark:text-green-300 mt-1">
+                        ${playbook.target2.toFixed(2)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <div>
+                      <span className="font-semibold">Trap / Fakeout Warning: </span>
+                      <span>{playbook.trapWarning}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Execution Rules Checklist
+                    </h3>
+                    <ul className="space-y-2">
+                      {playbook.executionRules.map((rule, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-200"
+                        >
+                          <span className="mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span>{rule}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                {/* Probability-Weighted Scenarios */}
+                <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Probability-Weighted Scenarios
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Weighted by current trend, momentum, volume, and range alignment (sums to 100%).
+                    </p>
+                  </div>
+
+                  <div className="space-y-4">
+                    {playbook.scenarios.map((sc) => {
+                      const barColor = sc.label.includes('Bull')
+                        ? 'bg-green-600'
+                        : sc.label.includes('Bear')
+                        ? 'bg-red-600'
+                        : 'bg-slate-500';
+                      const textColor = sc.label.includes('Bull')
+                        ? 'text-green-600 dark:text-green-400'
+                        : sc.label.includes('Bear')
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-600 dark:text-slate-300';
+                      return (
+                        <div key={sc.label} className="space-y-1.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className={`text-xs font-semibold ${textColor}`}>{sc.label}</span>
+                            <span className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                              {sc.probabilityPct}%
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${barColor}`}
+                              style={{ width: `${sc.probabilityPct}%` }}
+                            />
+                          </div>
+                          <p className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            Zone: {sc.targetZone}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">{sc.trigger}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* 6-Factor Confluence Breakdown */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    6-Factor Confluence Breakdown
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Exact signed weights showing what supports or contradicts this setup.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {playbook.factors.map((f) => (
+                    <div
+                      key={f.name}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {f.name}
+                        </span>
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums ${
+                            f.score > 0
+                              ? 'text-green-600 dark:text-green-400'
+                              : f.score < 0
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {f.score > 0 ? `+${f.score}` : f.score}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {f.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* AI War Room Panel */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      AI War Room — Custom If-Then Game Plan
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Synthesizes all live indicators, traps, and odds into a sharp execution plan tailored to your trading style and risk cap.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <select
+                      value={warRoomStyle}
+                      onChange={(e) => setWarRoomStyle(e.target.value as typeof warRoomStyle)}
+                      aria-label="Trading style"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Day Trade">Day Trade</option>
+                      <option value="Swing">Swing</option>
+                      <option value="Position">Position</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      <span>Risk %</span>
+                      <input
+                        type="number"
+                        step="0.25"
+                        min="0.1"
+                        max="5"
+                        value={warRoomRiskPct}
+                        onChange={(e) => setWarRoomRiskPct(e.target.value)}
+                        className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={isGeneratingWarRoom}
+                      onClick={() => void handleGenerateWarRoom()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {isGeneratingWarRoom ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Target className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>{isGeneratingWarRoom ? 'Drafting Plan...' : 'Generate AI Game Plan'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {warRoomError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                    {warRoomError}
+                  </p>
+                )}
+
+                {warRoomPlan ? (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5">
+                    <MarkdownContent content={warRoomPlan} />
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
+                    Select your style and risk %, then click Generate AI Game Plan for a direct institutional walkthrough of triggers, traps, and invalidation.
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* TAB: LIVE MARKET SCANNER */}
       {tab === 'scanner' && (
         <div className="space-y-5">
@@ -1736,8 +2297,65 @@ export function TradingWorkspace() {
             )}
           </div>
 
+          {(topBullSetup || topBearSetup) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {topBullSetup && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-[11px] font-medium text-green-600 dark:text-green-400">
+                      #1 Bullish Setup
+                    </p>
+                    <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {topBullSetup.symbol} · +{topBullSetup.signal.score} ({topBullSetup.signal.grade})
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {topBullSetup.trendContext}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveSymbol(topBullSetup.symbol);
+                      setTab('playbook');
+                      void handleFetchLiveChart(topBullSetup.symbol);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-medium hover:bg-green-700 whitespace-nowrap shrink-0"
+                  >
+                    Open Playbook
+                  </button>
+                </div>
+              )}
+              {topBearSetup && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                      #1 Bearish Setup
+                    </p>
+                    <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {topBearSetup.symbol} · {topBearSetup.signal.score} ({topBearSetup.signal.grade})
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {topBearSetup.trendContext}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveSymbol(topBearSetup.symbol);
+                      setTab('playbook');
+                      void handleFetchLiveChart(topBearSetup.symbol);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 whitespace-nowrap shrink-0"
+                  >
+                    Open Playbook
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            {scannerRows.length === 0 ? (
+            {scoredScannerRows.length === 0 ? (
               <p className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 {isScanning ? 'Loading live market quotes...' : 'Click Refresh Quotes to scan your symbols.'}
               </p>
@@ -1752,12 +2370,13 @@ export function TradingWorkspace() {
                       <th className="text-right font-medium px-3 py-3">3M %</th>
                       <th className="text-right font-medium px-3 py-3">RSI (14)</th>
                       <th className="text-right font-medium px-3 py-3">Vol Ratio</th>
+                      <th className="text-left font-medium px-3 py-3">Signal / Grade</th>
                       <th className="text-left font-medium px-3 py-3">Structure</th>
                       <th className="text-right font-medium px-4 py-3">Chart</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {scannerRows.map((row) => (
+                    {scoredScannerRows.map((row) => (
                       <tr key={row.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-3 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {row.symbol}
@@ -1792,6 +2411,25 @@ export function TradingWorkspace() {
                         </td>
                         <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                           {row.volumeRatio !== null ? `${row.volumeRatio}x` : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-left font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
+                          {row.ok ? (
+                            <span
+                              className={
+                                row.signal.verdict === 'Bullish'
+                                  ? 'text-green-600 dark:text-green-400'
+                                  : row.signal.verdict === 'Bearish'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }
+                            >
+                              {row.signal.verdict === 'Wait'
+                                ? 'Wait'
+                                : `${row.signal.score > 0 ? '+' : ''}${row.signal.score} ${row.signal.grade}`}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-400 max-w-xs truncate">
                           {row.trendContext}

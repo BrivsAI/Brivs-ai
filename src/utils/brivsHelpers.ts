@@ -9,10 +9,12 @@ export type WorkspaceView =
   | 'research'
   | 'files'
   | 'copilot'
-  | 'plans';
+  | 'plans'
+  | 'admin';
 
-export type PlanTier = 'Free' | 'Starter' | 'Pro' | 'Ultimate';
-export type PaidPlanTier = 'Starter' | 'Pro' | 'Ultimate';
+export type PlanTier = 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate';
+export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate';
+export type LegacyCompatiblePaidPlan = 'Starter' | PaidPlanTier;
 export type SubscriptionStatus = 'trial' | 'active' | 'pending';
 
 export const VENMO_HANDLE = 'Brivs44';
@@ -27,6 +29,13 @@ export function buildFeedbackMailto(subject = 'BRIVS AI Feedback', body = ''): s
   return `mailto:${FEEDBACK_EMAIL}?${params.toString()}`;
 }
 
+export function normalizePlanTier(raw?: string | null): PaidPlanTier | 'Free' {
+  if (raw === 'Standard' || raw === 'Starter') return 'Standard';
+  if (raw === 'Pro') return 'Pro';
+  if (raw === 'Ultimate') return 'Ultimate';
+  return 'Free';
+}
+
 export interface PlanDefinition {
   tier: PlanTier;
   audience: string;
@@ -36,6 +45,7 @@ export interface PlanDefinition {
   monthlyMessages: number;
   monthlyAnalyses: number;
   highlights: string[];
+  featured?: boolean;
 }
 
 export const FREE_TRIAL_PLAN: PlanDefinition = {
@@ -49,61 +59,63 @@ export const FREE_TRIAL_PLAN: PlanDefinition = {
   highlights: [
     'Test Ask Anything & Make Something',
     'Offline Trading CSV analyzer & Journal',
-    'Upgrade anytime via Venmo or Access Code',
+    'Upgrade anytime via Venmo (@Brivs44)',
   ],
 };
 
 export const PLAN_CATALOG: PlanDefinition[] = [
   {
-    tier: 'Starter',
+    tier: 'Standard',
     audience: 'For everyday AI users',
-    priceUsd: 12,
-    priceLabel: '$12',
+    priceUsd: 5,
+    priceLabel: '$5',
     cadence: 'per month',
     monthlyMessages: 250,
     monthlyAnalyses: 40,
     highlights: [
-      'Guided Ask Anything chat',
-      'Project & brand idea builder',
-      'Saved conversation history',
-      'Starter workflow templates',
+      'Guided Ask Anything + voice input',
+      '1-click Prompt Polish & brand builder',
+      'Saved cloud conversation history',
+      'Standard workflow templates & notes',
     ],
   },
   {
     tier: 'Pro',
     audience: 'For creators & active researchers',
-    priceUsd: 29,
-    priceLabel: '$29',
+    priceUsd: 15,
+    priceLabel: '$15',
     cadence: 'per month',
     monthlyMessages: 1200,
     monthlyAnalyses: 200,
+    featured: true,
     highlights: [
-      'Everything in Starter',
+      'Everything in Standard',
+      'Deeper AI reasoning mode',
       'Research Briefs & Web Synthesis',
-      'File Intelligence uploads & Q&A',
-      'Custom repeatable AI workflows',
+      'File Q&A, Image Studio & Promo Ads',
     ],
   },
   {
     tier: 'Ultimate',
     audience: 'For power users & trading analysts',
-    priceUsd: 59,
-    priceLabel: '$59',
+    priceUsd: 35,
+    priceLabel: '$35',
     cadence: 'per month',
     monthlyMessages: 5000,
     monthlyAnalyses: 1000,
     highlights: [
       'Everything in Pro',
-      'Full Trading & Markets studio',
-      'Historical CSV & AI Research Briefs',
-      'Unlimited Paper-Trade Journal exports',
+      'Max-depth AI reasoning priority',
+      'Full Trading, Backtest & Options Lab',
+      'Unlimited exports & Screen Copilot',
     ],
   },
 ];
 
-export function getPlanDefinition(tier: PlanTier): PlanDefinition {
-  if (tier === 'Free') return FREE_TRIAL_PLAN;
-  return PLAN_CATALOG.find((p) => p.tier === tier) ?? FREE_TRIAL_PLAN;
+export function getPlanDefinition(tier: PlanTier | string): PlanDefinition {
+  const normalized = normalizePlanTier(tier);
+  if (normalized === 'Free') return FREE_TRIAL_PLAN;
+  return PLAN_CATALOG.find((p) => p.tier === normalized) ?? FREE_TRIAL_PLAN;
 }
 
 export function buildVenmoPayUrl(
@@ -130,7 +142,7 @@ export function generatePaymentReference(): string {
 }
 
 export function generateAccessCode(plan: PaidPlanTier): string {
-  const prefix = plan === 'Starter' ? 'STR' : plan === 'Pro' ? 'PRO' : 'ULT';
+  const prefix = plan === 'Standard' ? 'STD' : plan === 'Pro' ? 'PRO' : 'ULT';
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const block = () => {
     const bytes = new Uint8Array(4);
@@ -185,7 +197,7 @@ export const STARTER_WORKFLOWS: WorkflowItem[] = [
       { id: 's2', title: 'Lock in brand name, domain check, and visual palette', done: false },
       { id: 's3', title: 'Select 3 hero pieces and calculate unit costs & margin', done: false },
       { id: 's4', title: 'Draft product descriptions and launch announcement post', done: false },
-      { id: 's5', title: 'Set up Fourthwall storefront and test checkout flow', done: false },
+      { id: 's5', title: 'Set up Venmo QR checkout link and test activation flow', done: false },
     ],
   },
   {
@@ -201,22 +213,122 @@ export const STARTER_WORKFLOWS: WorkflowItem[] = [
   },
 ];
 
-export const SAMPLE_FILE_CONTENT = `BRIVS Storefront Q4 Launch Notes
+export const SAMPLE_FILE_CONTENT = `BRIVS AI Launch & Monetization Notes
 Prepared: December 2026
 
 Key Goals:
-1. Transition storefront messaging from standalone prompt downloads to one unified BRIVS AI web workspace.
-2. Keep onboarding effortless for non-technical friends and first-time AI users — no installations, no API keys, no technical jargon.
-3. Offer three clear membership plans: Starter ($12/mo), Pro ($29/mo), and Ultimate ($59/mo).
+1. Keep onboarding effortless for everyday friends and first-time AI users — no installations, no API keys, no technical jargon.
+2. Offer three straightforward Venmo (@Brivs44) membership plans: Standard ($5/mo), Pro ($15/mo), and Ultimate ($35/mo).
+3. Give buyers an Instant 24h Access Pass on first Venmo request so nobody waits all day.
 
 Open Questions:
 - Which starter templates help first-time users feel confident in their first 2 minutes?
 - How should we structure the Trading & Markets tools so experienced chart users get real value without cluttering the Home screen?
 
 Action Items:
-- Record a 90-second walkthrough showing Ask Anything, Make Something, and Trading & Markets.
-- Invite 5 friends to test uploading a CSV or PDF and ask them where they got stuck.
-- Finalize launch announcement copy for social channels.`;
+- Post a 15-second Promo Video Ad showing Ask Anything, Trading Lab, and Image Studio.
+- Invite 5 friends to test uploading a CSV or PDF and share feedback at brivs-ai@foundable.app.
+- Check the Creator Admin Hub weekly to track MRR, pending Venmo approvals, and usage.`;
+
+export interface RevenueMemberInput {
+  email?: string;
+  plan: string;
+  subscriptionStatus: string;
+  messagesUsed: number;
+  analysesUsed: number;
+}
+
+export interface RevenueRequestInput {
+  plan: string;
+  amountUsd: number;
+  status: 'pending' | 'approved' | 'declined';
+}
+
+export interface AdminRevenueSummary {
+  totalUsers: number;
+  paidUsers: number;
+  pendingPassUsers: number;
+  freeUsers: number;
+  mrrUsd: number;
+  pendingPipelineUsd: number;
+  approvedRevenueUsd: number;
+  conversionRatePct: number;
+  totalMessages: number;
+  totalAnalyses: number;
+  avgMessagesPerUser: number;
+  tierBreakdown: Array<{ tier: PaidPlanTier | 'Free'; count: number; revenueUsd: number }>;
+}
+
+export function computeAdminRevenueSummary(
+  members: RevenueMemberInput[],
+  requests: RevenueRequestInput[],
+  adminEmail = ADMIN_EMAIL
+): AdminRevenueSummary {
+  const nonAdminMembers = members.filter(
+    (m) => !m.email || m.email.toLowerCase() !== adminEmail.toLowerCase()
+  );
+  const counts: Record<PaidPlanTier | 'Free', number> = {
+    Free: 0,
+    Standard: 0,
+    Pro: 0,
+    Ultimate: 0,
+  };
+
+  let paidUsers = 0;
+  let pendingPassUsers = 0;
+  let mrrUsd = 0;
+  let totalMessages = 0;
+  let totalAnalyses = 0;
+
+  for (const m of nonAdminMembers) {
+    const normalized = normalizePlanTier(m.plan);
+    totalMessages += Math.max(0, Number(m.messagesUsed) || 0);
+    totalAnalyses += Math.max(0, Number(m.analysesUsed) || 0);
+
+    if (m.subscriptionStatus === 'active' && normalized !== 'Free') {
+      paidUsers += 1;
+      counts[normalized] += 1;
+      mrrUsd += getPlanDefinition(normalized).priceUsd;
+    } else if (m.subscriptionStatus === 'pending' && normalized !== 'Free') {
+      pendingPassUsers += 1;
+      counts.Free += 1;
+    } else {
+      counts.Free += 1;
+    }
+  }
+
+  let pendingPipelineUsd = 0;
+  let approvedRevenueUsd = 0;
+  for (const req of requests) {
+    const amt = Math.max(0, Number(req.amountUsd) || 0);
+    if (req.status === 'pending') pendingPipelineUsd += amt;
+    if (req.status === 'approved') approvedRevenueUsd += amt;
+  }
+
+  const totalUsers = nonAdminMembers.length;
+  const conversionRatePct = totalUsers > 0 ? Math.round((paidUsers / totalUsers) * 1000) / 10 : 0;
+  const avgMessagesPerUser = totalUsers > 0 ? Math.round((totalMessages / totalUsers) * 10) / 10 : 0;
+
+  return {
+    totalUsers,
+    paidUsers,
+    pendingPassUsers,
+    freeUsers: counts.Free,
+    mrrUsd,
+    pendingPipelineUsd,
+    approvedRevenueUsd,
+    conversionRatePct,
+    totalMessages,
+    totalAnalyses,
+    avgMessagesPerUser,
+    tierBreakdown: [
+      { tier: 'Ultimate', count: counts.Ultimate, revenueUsd: counts.Ultimate * getPlanDefinition('Ultimate').priceUsd },
+      { tier: 'Pro', count: counts.Pro, revenueUsd: counts.Pro * getPlanDefinition('Pro').priceUsd },
+      { tier: 'Standard', count: counts.Standard, revenueUsd: counts.Standard * getPlanDefinition('Standard').priceUsd },
+      { tier: 'Free', count: counts.Free, revenueUsd: 0 },
+    ],
+  };
+}
 
 export function formatCurrency(value: number): string {
   const sign = value > 0 ? '+' : value < 0 ? '-' : '';

@@ -10,20 +10,20 @@ interface UpdatesFeedbackModalProps {
 
 const RECENT_UPDATES: Array<{ area: string; note: string }> = [
   {
+    area: 'Lower Venmo-Only Plans ($5 / $15 / $35)',
+    note: 'Simple @Brivs44 Venmo checkout — Standard $5/mo, Pro $15/mo, and Ultimate $35/mo — with Instant 24h Access Pass and direct creator alerts.',
+  },
+  {
+    area: 'Upgraded Free-Tier Adaptive AI Routing',
+    note: 'Prioritized Gemma 4 31B free fallback with adaptive reasoning depth tuned to your task and plan tier.',
+  },
+  {
     area: 'Voice Input, Prompt Polish & Focus Bar',
     note: 'Speak prompts hands-free, polish rough prompts in 1 click, filter chats, and use the header Focus Timer & Quick Note Capture anywhere.',
   },
   {
-    area: 'Custom BRIVS AI Brand Icon',
-    note: 'Custom vector & high-res app icon across browser tabs, bookmarks, installable web app manifest, and sidebar.',
-  },
-  {
-    area: 'Express Venmo & Access',
-    note: 'Scannable QR checkout for @Brivs44, Instant 24h Pass on first submission, and automatic creator alerts.',
-  },
-  {
     area: 'Smarter Chat, Trading & Screen Copilot',
-    note: 'Live Yahoo Finance charts, Options Greeks payoff lab, 4 AI note specialists, and Screen Copilot Q&A.',
+    note: 'Live Yahoo Finance charts, Options Greeks payoff lab, Promo Video Ad Studio, 4 AI note specialists, and Screen Copilot Q&A.',
   },
 ];
 

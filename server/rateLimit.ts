@@ -1,4 +1,4 @@
-export type EffectiveTier = 'Guest' | 'Free' | 'Starter' | 'Pro' | 'Ultimate' | 'Admin';
+export type EffectiveTier = 'Guest' | 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate' | 'Admin';
 export type UsageKind = 'message' | 'analysis';
 
 export interface TierLimits {
@@ -10,6 +10,7 @@ export interface TierLimits {
 export const TIER_LIMITS: Record<EffectiveTier, TierLimits> = {
   Guest: { maxPerMinute: 4, monthlyMessages: 5, monthlyAnalyses: 2 },
   Free: { maxPerMinute: 10, monthlyMessages: 12, monthlyAnalyses: 4 },
+  Standard: { maxPerMinute: 20, monthlyMessages: 250, monthlyAnalyses: 40 },
   Starter: { maxPerMinute: 20, monthlyMessages: 250, monthlyAnalyses: 40 },
   Pro: { maxPerMinute: 35, monthlyMessages: 1200, monthlyAnalyses: 200 },
   Ultimate: { maxPerMinute: 60, monthlyMessages: 5000, monthlyAnalyses: 1000 },
@@ -39,11 +40,12 @@ export function resolveEffectiveTier(params: {
   ) {
     return 'Admin';
   }
+  const normalizedPlan = params.plan === 'Starter' ? 'Standard' : params.plan;
   const isPaidPlan =
-    params.plan === 'Starter' || params.plan === 'Pro' || params.plan === 'Ultimate';
+    normalizedPlan === 'Standard' || normalizedPlan === 'Pro' || normalizedPlan === 'Ultimate';
 
   if (params.subscriptionStatus === 'active' && isPaidPlan) {
-    return params.plan as EffectiveTier;
+    return normalizedPlan as EffectiveTier;
   }
 
   if (
@@ -56,7 +58,7 @@ export function resolveEffectiveTier(params: {
     const now = params.now ?? Date.now();
     const ageMs = now - params.pendingCreatedAtMs;
     if (ageMs >= -60_000 && ageMs <= PROVISIONAL_PASS_WINDOW_MS) {
-      return params.plan as EffectiveTier;
+      return normalizedPlan as EffectiveTier;
     }
   }
 
@@ -150,5 +152,75 @@ export class UsageLimiter {
     };
     this.usageLedger.set(key, fresh);
     return fresh;
+  }
+}
+
+export interface ServerAnalyticsSnapshot {
+  startedAt: string;
+  uptimeMinutes: number;
+  totalAiRequests: number;
+  totalMessages: number;
+  totalAnalyses: number;
+  totalFallbacks: number;
+  totalErrors: number;
+  providerHits: Record<'gemini' | 'groq' | 'openrouter', number>;
+  topEndpoints: Array<{ endpoint: string; count: number }>;
+  recentEvents: Array<{ at: string; tier: string; endpoint: string; provider: string }>;
+}
+
+export class ServerAnalyticsTracker {
+  private readonly startedAtMs = Date.now();
+  private totalAiRequests = 0;
+  private totalMessages = 0;
+  private totalAnalyses = 0;
+  private totalFallbacks = 0;
+  private totalErrors = 0;
+  private readonly providerHits = { gemini: 0, groq: 0, openrouter: 0 };
+  private readonly endpointCounts = new Map<string, number>();
+  private readonly recentEvents: Array<{ at: string; tier: string; endpoint: string; provider: string }> = [];
+
+  recordSuccess(params: {
+    endpoint: string;
+    tier: string;
+    kind: UsageKind;
+    provider: 'gemini' | 'groq' | 'openrouter';
+    usedFallback?: boolean;
+  }): void {
+    this.totalAiRequests += 1;
+    if (params.kind === 'message') this.totalMessages += 1;
+    else this.totalAnalyses += 1;
+    if (params.usedFallback) this.totalFallbacks += 1;
+    this.providerHits[params.provider] += 1;
+    this.endpointCounts.set(params.endpoint, (this.endpointCounts.get(params.endpoint) ?? 0) + 1);
+    this.recentEvents.unshift({
+      at: new Date().toISOString(),
+      tier: params.tier,
+      endpoint: params.endpoint,
+      provider: params.provider,
+    });
+    if (this.recentEvents.length > 20) this.recentEvents.pop();
+  }
+
+  recordError(): void {
+    this.totalErrors += 1;
+  }
+
+  snapshot(): ServerAnalyticsSnapshot {
+    const topEndpoints = Array.from(this.endpointCounts.entries())
+      .map(([endpoint, count]) => ({ endpoint, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+    return {
+      startedAt: new Date(this.startedAtMs).toISOString(),
+      uptimeMinutes: Math.max(1, Math.round((Date.now() - this.startedAtMs) / 60_000)),
+      totalAiRequests: this.totalAiRequests,
+      totalMessages: this.totalMessages,
+      totalAnalyses: this.totalAnalyses,
+      totalFallbacks: this.totalFallbacks,
+      totalErrors: this.totalErrors,
+      providerHits: { ...this.providerHits },
+      topEndpoints,
+      recentEvents: [...this.recentEvents],
+    };
   }
 }

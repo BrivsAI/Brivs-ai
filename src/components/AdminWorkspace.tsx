@@ -1,0 +1,886 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Calculator,
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { useWorkspace } from '../context/WorkspaceContext';
+import { authFetch } from '../utils/apiClient';
+import {
+  ADMIN_EMAIL,
+  computeAdminRevenueSummary,
+  FEEDBACK_EMAIL,
+  VENMO_HANDLE,
+  type PaidPlanTier,
+  type PlanTier,
+  type SubscriptionStatus,
+} from '../utils/brivsHelpers';
+import { exportAdminRevenueCsv } from './AdminToolbar';
+
+interface ServerAnalyticsResponse {
+  ok: boolean;
+  analytics: {
+    startedAt: string;
+    uptimeMinutes: number;
+    totalAiRequests: number;
+    totalMessages: number;
+    totalAnalyses: number;
+    totalFallbacks: number;
+    totalErrors: number;
+    providerHits: { gemini: number; groq: number; openrouter: number };
+    topEndpoints: Array<{ endpoint: string; count: number }>;
+    recentEvents: Array<{ at: string; tier: string; endpoint: string; provider: string }>;
+  };
+  providers: {
+    gemini: boolean;
+    groq: boolean;
+    openrouter: boolean;
+    hf: boolean;
+  };
+  models: {
+    gemini: string;
+    groq: string;
+    openrouter: string;
+  };
+  billingAlerts: {
+    webhookConfigured: boolean;
+    emailConfigured: boolean;
+  };
+}
+
+export function AdminWorkspace() {
+  const {
+    isAdmin,
+    setActiveView,
+    adminUsers,
+    adminPaymentRequests,
+    adminAccessCodes,
+    loadAdminConsoleData,
+    adminApprovePayment,
+    adminDeclinePayment,
+    adminSetUserPlan,
+    adminGenerateAccessCodes,
+    adminRevokeAccessCode,
+  } = useWorkspace();
+
+  const [queueFilter, setQueueFilter] = useState<'pending' | 'all'>('pending');
+  const [memberSearch, setMemberSearch] = useState('');
+  const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Promo / Venmo direct code generator state
+  const [genPlan, setGenPlan] = useState<PaidPlanTier>('Pro');
+  const [genSource, setGenSource] = useState<'venmo' | 'gift'>('venmo');
+  const [genCount, setGenCount] = useState<number>(1);
+  const [isGeneratingCodes, setIsGeneratingCodes] = useState(false);
+  const [freshCodes, setFreshCodes] = useState<string[]>([]);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  // Server live analytics state
+  const [serverStats, setServerStats] = useState<ServerAnalyticsResponse | null>(null);
+  const [serverStatsError, setServerStatsError] = useState<string | null>(null);
+
+  // Revenue goal planner (quick monetization projection)
+  const [goalStd, setGoalStd] = useState(20);
+  const [goalPro, setGoalPro] = useState(12);
+  const [goalUlt, setGoalUlt] = useState(4);
+
+  const fetchServerAnalytics = useCallback(async () => {
+    setServerStatsError(null);
+    try {
+      const res = await authFetch('/api/admin/analytics');
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Could not load server telemetry.');
+      }
+      const data = (await res.json()) as ServerAnalyticsResponse;
+      setServerStats(data);
+    } catch (err) {
+      setServerStatsError(err instanceof Error ? err.message : 'Telemetry unavailable.');
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    if (!isAdmin) return;
+    setRefreshing(true);
+    setActionError(null);
+    try {
+      await Promise.all([loadAdminConsoleData(), fetchServerAnalytics()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [isAdmin, loadAdminConsoleData, fetchServerAnalytics]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      void refreshAll();
+    }
+  }, [isAdmin, refreshAll]);
+
+  const summary = useMemo(
+    () => computeAdminRevenueSummary(adminUsers, adminPaymentRequests),
+    [adminUsers, adminPaymentRequests]
+  );
+
+  const pendingCount = useMemo(
+    () => adminPaymentRequests.filter((r) => r.status === 'pending').length,
+    [adminPaymentRequests]
+  );
+
+  const visibleRequests = useMemo(
+    () =>
+      queueFilter === 'pending'
+        ? adminPaymentRequests.filter((r) => r.status === 'pending')
+        : adminPaymentRequests,
+    [adminPaymentRequests, queueFilter]
+  );
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    return adminUsers.filter((m) => {
+      if (!q) return true;
+      return (
+        m.email.toLowerCase().includes(q) ||
+        m.displayName.toLowerCase().includes(q) ||
+        m.plan.toLowerCase().includes(q)
+      );
+    });
+  }, [adminUsers, memberSearch]);
+
+  const projectedMrr = goalStd * 5 + goalPro * 15 + goalUlt * 35;
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-xl mx-auto px-6 py-16 text-center space-y-4">
+        <ShieldAlert className="w-10 h-10 text-slate-400 mx-auto" aria-hidden="true" />
+        <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+          Creator Admin Access Only
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          This revenue and analytics hub is restricted to the verified BRIVS AI creator account.
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveView('home')}
+          className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+        >
+          Back to Home
+        </button>
+      </div>
+    );
+  }
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
+  const handleMemberOverride = async (
+    uid: string,
+    nextPlan: PlanTier,
+    nextStatus: SubscriptionStatus
+  ) => {
+    setActionError(null);
+    setActionNotice(null);
+    setSavingUid(uid);
+    try {
+      await adminSetUserPlan(uid, nextPlan, nextStatus);
+      setActionNotice(`Updated member plan to ${nextPlan} (${nextStatus}).`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update member plan.');
+    } finally {
+      setSavingUid(null);
+    }
+  };
+
+  const handleGenerateCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    setActionNotice(null);
+    setIsGeneratingCodes(true);
+    try {
+      const codes = await adminGenerateAccessCodes(genPlan, genSource, genCount);
+      setFreshCodes(codes);
+      setActionNotice(`Generated ${codes.length} ${genPlan} access code${codes.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to generate access codes.');
+    } finally {
+      setIsGeneratingCodes(false);
+    }
+  };
+
+  const maxTierCount = Math.max(1, ...summary.tierBreakdown.map((t) => t.count));
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 md:px-6 py-8 space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+              Admin &amp; Revenue Hub
+            </h1>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Track Venmo (@{VENMO_HANDLE}) subscriptions ($5 / $15 / $35), manage members, generate promo codes, and monitor live AI usage.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => exportAdminRevenueCsv(adminUsers, adminPaymentRequests)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh All'}</span>
+          </button>
+        </div>
+      </div>
+
+      {actionError && (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-2.5 text-sm text-red-700 dark:text-red-300"
+        >
+          {actionError}
+        </p>
+      )}
+
+      {actionNotice && (
+        <p
+          role="status"
+          className="rounded-lg border border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300"
+        >
+          {actionNotice}
+        </p>
+      )}
+
+      {/* Revenue & Conversion KPI Strip */}
+      <section aria-label="Revenue Key Metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-1">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Monthly Recurring (MRR)</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            ${summary.mrrUsd}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {summary.paidUsers} active paid member{summary.paidUsers === 1 ? '' : 's'}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-1">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Pending Venmo Queue</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+            ${summary.pendingPipelineUsd}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {pendingCount} request{pendingCount === 1 ? '' : 's'} awaiting check
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-1">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Approved Revenue</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+            ${summary.approvedRevenueUsd}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {summary.pendingPassUsers} on 24h Instant Pass
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-1">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Paid Conversion</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {summary.conversionRatePct}%
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {summary.avgMessagesPerUser} avg msgs · {summary.totalUsers} members
+          </p>
+        </div>
+      </section>
+
+      {/* Tier Breakdown + Goal Planner */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Subscriber Tier Breakdown
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {summary.totalMessages.toLocaleString()} total msgs · {summary.totalAnalyses.toLocaleString()} analyses
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {summary.tierBreakdown.map((row) => {
+              const widthPct = row.count === 0 ? 0 : Math.max(6, Math.round((row.count / maxTierCount) * 100));
+              const barColor =
+                row.tier === 'Ultimate'
+                  ? 'bg-indigo-600'
+                  : row.tier === 'Pro'
+                  ? 'bg-blue-600'
+                  : row.tier === 'Standard'
+                  ? 'bg-sky-500'
+                  : 'bg-slate-300 dark:bg-slate-700';
+              return (
+                <div key={row.tier} className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-3 text-xs">
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {row.tier}{' '}
+                      {row.tier !== 'Free' && (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          (${row.tier === 'Standard' ? 5 : row.tier === 'Pro' ? 15 : 35}/mo)
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {row.count} user{row.count === 1 ? '' : 's'} · ${row.revenueUsd}/mo
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div className={`h-full rounded-full ${barColor} transition-all`} style={{ width: `${widthPct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2">
+              <Calculator className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Monthly Revenue Planner
+              </h2>
+            </div>
+            <span className="font-mono tabular-nums text-sm font-bold text-emerald-600 dark:text-emerald-400">
+              ${projectedMrr}/mo
+            </span>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <label className="block space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Standard ($5/mo)</span>
+                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {goalStd} × $5 = ${goalStd * 5}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                value={goalStd}
+                onChange={(e) => setGoalStd(Number(e.target.value))}
+                className="w-full accent-sky-500"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Pro ($15/mo)</span>
+                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {goalPro} × $15 = ${goalPro * 15}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={150}
+                value={goalPro}
+                onChange={(e) => setGoalPro(Number(e.target.value))}
+                className="w-full accent-blue-600"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Ultimate ($35/mo)</span>
+                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {goalUlt} × $35 = ${goalUlt * 35}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={goalUlt}
+                onChange={(e) => setGoalUlt(Number(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+            </label>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            Projected annual run rate: ${(projectedMrr * 12).toLocaleString()}/yr · {goalStd + goalPro + goalUlt} paying users
+          </p>
+        </section>
+      </div>
+
+      {/* Venmo Payment Verification Queue */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Venmo Payment Requests ({pendingCount} pending)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              First-time requests auto-unlock a 24h Instant Pass so buyers never wait. Approve here after checking @{VENMO_HANDLE}.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setQueueFilter('pending')}
+              className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap ${
+                queueFilter === 'pending'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Pending ({pendingCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueFilter('all')}
+              className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap ${
+                queueFilter === 'all'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              All ({adminPaymentRequests.length})
+            </button>
+          </div>
+        </div>
+
+        {visibleRequests.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400 py-2">
+            {queueFilter === 'pending'
+              ? 'All caught up — zero pending Venmo requests right now.'
+              : 'No Venmo requests submitted yet.'}
+          </p>
+        ) : (
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="text-left font-medium px-4 py-2.5">Member</th>
+                  <th className="text-left font-medium px-3 py-2.5">Venmo</th>
+                  <th className="text-left font-medium px-3 py-2.5">Plan</th>
+                  <th className="text-left font-medium px-3 py-2.5">Ref Note</th>
+                  <th className="text-left font-medium px-3 py-2.5">Status</th>
+                  <th className="text-right font-medium px-4 py-2.5">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {visibleRequests.map((req) => (
+                  <tr key={req.id}>
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">{req.userName}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{req.userEmail}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`v-${req.id}`, req.venmoHandle)}
+                        className="inline-flex items-center gap-1 font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        <span>{req.venmoHandle}</span>
+                        {copiedKey === `v-${req.id}` ? (
+                          <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      {req.plan} (${req.amountUsd})
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`r-${req.id}`, req.referenceCode)}
+                        className="inline-flex items-center gap-1 font-mono text-xs text-slate-600 dark:text-slate-300 hover:underline whitespace-nowrap"
+                      >
+                        <span>{req.referenceCode}</span>
+                        {copiedKey === `r-${req.id}` ? (
+                          <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2.5 text-xs capitalize text-slate-600 dark:text-slate-300">
+                      {req.status}
+                    </td>
+                    <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
+                      {req.status === 'pending' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void adminApprovePayment(req)}
+                            className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+                          >
+                            Approve &amp; Unlock
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adminDeclinePayment(req)}
+                            className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            Decline
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-400">Processed</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Member Directory & 1-Click Plan Overrides */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Members &amp; 1-Click Plan Manager ({filteredMembers.length})
+            </h2>
+          </div>
+          <label className="relative w-full sm:w-64">
+            <span className="sr-only">Search members</span>
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              type="text"
+              value={memberSearch}
+              onChange={(e) => setMemberSearch(e.target.value)}
+              placeholder="Search name, email, plan..."
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </label>
+        </div>
+
+        {filteredMembers.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">No members match that search.</p>
+        ) : (
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="text-left font-medium px-4 py-2.5">Member</th>
+                  <th className="text-left font-medium px-3 py-2.5">Usage</th>
+                  <th className="text-left font-medium px-3 py-2.5">Plan Tier</th>
+                  <th className="text-left font-medium px-3 py-2.5">Status</th>
+                  <th className="text-right font-medium px-4 py-2.5">Quick Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredMembers.map((member) => {
+                  const isOwner = member.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                  const busy = savingUid === member.uid;
+                  return (
+                    <tr key={member.uid}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {member.displayName} {isOwner ? '(You)' : ''}
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400">{member.email}</div>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {member.messagesUsed} msg · {member.analysesUsed} deep
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <select
+                          aria-label={`Plan tier for ${member.email}`}
+                          disabled={isOwner || busy}
+                          value={member.plan}
+                          onChange={(e) => {
+                            const nextPlan = e.target.value as PlanTier;
+                            const nextStatus: SubscriptionStatus =
+                              nextPlan === 'Free' ? 'trial' : 'active';
+                            void handleMemberOverride(member.uid, nextPlan, nextStatus);
+                          }}
+                          className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                        >
+                          <option value="Free">Free ($0)</option>
+                          <option value="Standard">Standard ($5)</option>
+                          <option value="Pro">Pro ($15)</option>
+                          <option value="Ultimate">Ultimate ($35)</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-2.5 capitalize text-slate-700 dark:text-slate-300">
+                        {member.subscriptionStatus}
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        {isOwner ? (
+                          <span className="text-slate-400">Creator Admin</span>
+                        ) : member.plan === 'Free' || member.subscriptionStatus !== 'active' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleMemberOverride(member.uid, 'Pro', 'active')}
+                            className="text-blue-600 dark:text-blue-400 hover:underline font-medium disabled:opacity-50"
+                          >
+                            Grant Pro
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleMemberOverride(member.uid, 'Free', 'trial')}
+                            className="text-red-600 dark:text-red-400 hover:underline font-medium disabled:opacity-50"
+                          >
+                            Set Free
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Access Code Generator + Live AI Telemetry */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <section className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Venmo Direct &amp; Promo Gift Codes
+            </h2>
+          </div>
+
+          <form onSubmit={handleGenerateCodes} className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+            <label className="block text-xs">
+              <span className="text-slate-600 dark:text-slate-400">Plan</span>
+              <select
+                value={genPlan}
+                onChange={(e) => setGenPlan(e.target.value as PaidPlanTier)}
+                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              >
+                <option value="Standard">Standard ($5)</option>
+                <option value="Pro">Pro ($15)</option>
+                <option value="Ultimate">Ultimate ($35)</option>
+              </select>
+            </label>
+
+            <label className="block text-xs">
+              <span className="text-slate-600 dark:text-slate-400">Type</span>
+              <select
+                value={genSource}
+                onChange={(e) => setGenSource(e.target.value as 'venmo' | 'gift')}
+                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              >
+                <option value="venmo">Venmo Direct</option>
+                <option value="gift">Promo / Gift</option>
+              </select>
+            </label>
+
+            <label className="block text-xs">
+              <span className="text-slate-600 dark:text-slate-400">Qty</span>
+              <select
+                value={genCount}
+                onChange={(e) => setGenCount(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+              >
+                <option value={1}>1</option>
+                <option value={5}>5</option>
+                <option value={10}>10</option>
+              </select>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isGeneratingCodes}
+              className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              {isGeneratingCodes ? 'Creating...' : 'Generate'}
+            </button>
+          </form>
+
+          {freshCodes.length > 0 && (
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-blue-500/40 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  Copy now (hashed in database)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('codes', freshCodes.join('\n'))}
+                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                >
+                  {copiedKey === 'codes' ? 'Copied All' : 'Copy All'}
+                </button>
+              </div>
+              <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                {freshCodes.join('\n')}
+              </pre>
+            </div>
+          )}
+
+          {adminAccessCodes.length > 0 && (
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-60 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
+                  <tr>
+                    <th className="text-left font-medium px-3 py-2">Code Hint</th>
+                    <th className="text-left font-medium px-2 py-2">Plan</th>
+                    <th className="text-left font-medium px-2 py-2">Status</th>
+                    <th className="text-right font-medium px-3 py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {adminAccessCodes.map((c) => (
+                    <tr key={c.id}>
+                      <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
+                        {c.codeHint}
+                      </td>
+                      <td className="px-2 py-2">{c.plan}</td>
+                      <td className="px-2 py-2 capitalize">
+                        {c.status}
+                        {c.redeemedEmail ? ` (${c.redeemedEmail})` : ''}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {c.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => void adminRevokeAccessCode(c.id)}
+                            className="text-red-600 dark:text-red-400 hover:underline"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Live AI Routing &amp; Alert Status
+              </h2>
+            </div>
+            {serverStats && (
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                uptime {serverStats.analytics.uptimeMinutes}m
+              </span>
+            )}
+          </div>
+
+          {serverStatsError ? (
+            <p className="text-xs text-red-600 dark:text-red-400">{serverStatsError}</p>
+          ) : !serverStats ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">Loading live server telemetry...</p>
+          ) : (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">AI Requests</p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {serverStats.analytics.totalAiRequests}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Fallbacks</p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {serverStats.analytics.totalFallbacks}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Errors</p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {serverStats.analytics.totalErrors}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">Active Model Stack</p>
+                <p className="text-slate-600 dark:text-slate-300 font-mono break-all">
+                  Gemini: {serverStats.providers.gemini ? serverStats.models.gemini : 'Not set'}
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 font-mono break-all">
+                  Groq: {serverStats.providers.groq ? serverStats.models.groq : 'Not set'} ({serverStats.analytics.providerHits.groq} hits)
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 font-mono break-all">
+                  OpenRouter: {serverStats.providers.openrouter ? serverStats.models.openrouter : 'Not set'} ({serverStats.analytics.providerHits.openrouter} hits)
+                </p>
+              </div>
+
+              <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">Venmo Payment Alerts</p>
+                <p className="text-slate-600 dark:text-slate-400">
+                  Webhook (Discord/Slack/Zapier):{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    {serverStats.billingAlerts.webhookConfigured ? 'Connected' : 'Not configured'}
+                  </span>
+                </p>
+                <p className="text-slate-600 dark:text-slate-400">
+                  Email alerts ({FEEDBACK_EMAIL}):{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    {serverStats.billingAlerts.emailConfigured ? 'Connected' : 'Not configured'}
+                  </span>
+                </p>
+              </div>
+
+              {serverStats.analytics.topEndpoints.length > 0 && (
+                <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">Top Endpoints (this boot)</p>
+                  <ul className="space-y-1 font-mono text-slate-600 dark:text-slate-300">
+                    {serverStats.analytics.topEndpoints.map((ep) => (
+                      <li key={ep.endpoint} className="flex justify-between gap-2">
+                        <span className="truncate">{ep.endpoint}</span>
+                        <span className="tabular-nums shrink-0">{ep.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

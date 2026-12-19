@@ -219,7 +219,7 @@ export function MakeWorkspace() {
               rows={4}
               value={idea}
               onChange={(e) => setIdea(e.target.value)}
-              placeholder="e.g. I want to start a streetwear clothing brand with clean essentials and launch on Fourthwall."
+              placeholder="e.g. I want to start a streetwear clothing brand with clean essentials and launch my online store."
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>

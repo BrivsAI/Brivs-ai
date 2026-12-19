@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Camera,
   Check,
   CheckSquare,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   MessageSquare,
   Monitor,
+  PictureInPicture2,
   Play,
+  RefreshCw,
   Send,
   ShieldCheck,
   Square,
@@ -17,7 +22,24 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
+import {
+  buildHudUrl,
+  publishHudState,
+  subscribeHudState,
+  type LiveHudSnapshot,
+} from '../utils/hudSync';
 import { MarkdownContent } from './MarkdownContent';
+
+interface TradeReadResult {
+  bias: string;
+  convictionPct: number;
+  setupGrade: string;
+  entryZone: string;
+  invalidation: string;
+  targets: string;
+  ifThenPlan: string;
+  trapWarning: string;
+}
 
 interface ScreenAnalysisResult {
   summary: string;
@@ -25,6 +47,7 @@ interface ScreenAnalysisResult {
   nextActions: string[];
   workflowTitle: string;
   workflowSteps: string[];
+  tradeRead?: TradeReadResult;
   capturedAtLabel: string;
 }
 
@@ -114,7 +137,7 @@ export function CopilotWorkspace() {
   const { saveWorkflow, setActiveView, incrementUsage, launchChatWithPrompt } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<'screen' | 'desktop'>('screen');
-  const [focusMode, setFocusMode] = useState<'assist' | 'trading' | 'tasks'>('assist');
+  const [focusMode, setFocusMode] = useState<'assist' | 'trading' | 'tasks'>('trading');
   const [goal, setGoal] = useState('');
   const [isSharing, setIsSharing] = useState(false);
   const [autoWatch, setAutoWatch] = useState(false);
@@ -130,6 +153,9 @@ export function CopilotWorkspace() {
   const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
   const [followUps, setFollowUps] = useState<Array<{ q: string; a: string }>>([]);
   const [copiedBridge, setCopiedBridge] = useState(false);
+  const [copiedHudLink, setCopiedHudLink] = useState(false);
+  const [pipNotice, setPipNotice] = useState<string | null>(null);
+  const [pipActive, setPipActive] = useState(false);
 
   const [bridgeCheckResult, setBridgeCheckResult] = useState<string | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
@@ -137,6 +163,251 @@ export function CopilotWorkspace() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+
+  const renderPipContent = useCallback(
+    (snap: LiveHudSnapshot | null) => {
+      const pipWin = pipWindowRef.current;
+      if (!pipWin || pipWin.closed) return;
+      const doc = pipWin.document;
+      const root = doc.getElementById('brivs-pip-root');
+      if (!root) return;
+
+      const clearChildren = (el: HTMLElement) => {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      };
+      clearChildren(root);
+
+      const mk = <K extends keyof HTMLElementTagNameMap>(
+        tag: K,
+        text?: string,
+        style?: Partial<CSSStyleDeclaration>
+      ) => {
+        const el = doc.createElement(tag);
+        if (text !== undefined) el.textContent = text;
+        if (style) Object.assign(el.style, style);
+        return el;
+      };
+
+      const header = mk('div', undefined, {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '8px',
+        paddingBottom: '6px',
+        borderBottom: '1px solid #1e293b',
+      });
+      header.appendChild(
+        mk('strong', 'BRIVS Live HUD', { fontSize: '12px', color: '#f8fafc' })
+      );
+      header.appendChild(
+        mk('span', snap ? snap.capturedAtLabel : 'Waiting', {
+          fontSize: '11px',
+          color: snap ? '#4ade80' : '#94a3b8',
+          fontFamily: 'ui-monospace, monospace',
+        })
+      );
+      root.appendChild(header);
+
+      if (!snap) {
+        root.appendChild(
+          mk(
+            'p',
+            'Click Analyze Frame Now on BRIVS AI to stream live levels here over your chart.',
+            { fontSize: '12px', color: '#cbd5e1', lineHeight: '1.45' }
+          )
+        );
+        return;
+      }
+
+      if (snap.tradeRead) {
+        const tr = snap.tradeRead;
+        const lower = tr.bias.toLowerCase();
+        const biasColor = lower.includes('bull')
+          ? '#4ade80'
+          : lower.includes('bear')
+          ? '#f87171'
+          : '#e2e8f0';
+
+        const verdictRow = mk('div', undefined, {
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'baseline',
+          marginBottom: '8px',
+        });
+        verdictRow.appendChild(
+          mk('span', `${tr.bias} · ${tr.setupGrade}`, {
+            fontSize: '16px',
+            fontWeight: '700',
+            color: biasColor,
+          })
+        );
+        verdictRow.appendChild(
+          mk('span', `${tr.convictionPct}%`, {
+            fontSize: '16px',
+            fontWeight: '700',
+            fontFamily: 'ui-monospace, monospace',
+            color: '#f8fafc',
+          })
+        );
+        root.appendChild(verdictRow);
+
+        const grid = mk('div', undefined, {
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '6px',
+          marginBottom: '8px',
+        });
+        const makeTile = (label: string, val: string, labelColor: string) => {
+          const box = mk('div', undefined, {
+            background: '#0f172a',
+            border: '1px solid #1e293b',
+            borderRadius: '6px',
+            padding: '6px 8px',
+          });
+          box.appendChild(
+            mk('div', label, { fontSize: '10px', color: labelColor, marginBottom: '2px' })
+          );
+          box.appendChild(
+            mk('div', val, {
+              fontSize: '11px',
+              fontWeight: '600',
+              fontFamily: 'ui-monospace, monospace',
+              color: '#f8fafc',
+            })
+          );
+          return box;
+        };
+        grid.appendChild(makeTile('Entry / Trigger', tr.entryZone, '#94a3b8'));
+        grid.appendChild(makeTile('Stop / Invalid', tr.invalidation, '#f87171'));
+        root.appendChild(grid);
+        root.appendChild(makeTile('Targets (T1 / T2)', tr.targets, '#4ade80'));
+
+        if (tr.trapWarning) {
+          root.appendChild(
+            mk('div', `Trap: ${tr.trapWarning}`, {
+              marginTop: '8px',
+              fontSize: '11px',
+              color: '#fcd34d',
+              background: 'rgba(120,53,15,0.28)',
+              border: '1px solid rgba(217,119,6,0.45)',
+              borderRadius: '6px',
+              padding: '6px 8px',
+              lineHeight: '1.35',
+            })
+          );
+        }
+      } else {
+        root.appendChild(
+          mk('p', snap.summary, {
+            fontSize: '12px',
+            color: '#e2e8f0',
+            lineHeight: '1.45',
+            marginBottom: '6px',
+          })
+        );
+        if (snap.nextActions[0]) {
+          root.appendChild(
+            mk('p', `Next: ${snap.nextActions[0]}`, {
+              fontSize: '11px',
+              color: '#93c5fd',
+              lineHeight: '1.4',
+            })
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const openFloatingHud = useCallback(async () => {
+    setPipNotice(null);
+    const pipApi = (
+      window as Window & {
+        documentPictureInPicture?: {
+          requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+        };
+      }
+    ).documentPictureInPicture;
+
+    if (!pipApi) {
+      setPipNotice(
+        'Always-on-top floating window requires Chrome or Edge in a regular browser tab. Use "Open Monitor 2 HUD" right beside it instead!'
+      );
+      return;
+    }
+
+    try {
+      const pipWin = await pipApi.requestWindow({ width: 340, height: 320 });
+      pipWindowRef.current = pipWin;
+      pipWin.document.title = 'BRIVS Live HUD';
+      pipWin.document.body.style.margin = '0';
+      pipWin.document.body.style.background = '#020617';
+      pipWin.document.body.style.color = '#f8fafc';
+      pipWin.document.body.style.fontFamily =
+        'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const root = pipWin.document.createElement('div');
+      root.id = 'brivs-pip-root';
+      root.style.padding = '12px';
+      pipWin.document.body.appendChild(root);
+      setPipActive(true);
+
+      pipWin.addEventListener('pagehide', () => {
+        pipWindowRef.current = null;
+        setPipActive(false);
+      });
+
+      const currentSnap: LiveHudSnapshot | null = analysis
+        ? {
+            updatedAt: Date.now(),
+            capturedAtLabel: analysis.capturedAtLabel,
+            focusMode,
+            goal,
+            summary: analysis.summary,
+            observations: analysis.observations,
+            nextActions: analysis.nextActions,
+            checkedActions,
+            tradeRead: analysis.tradeRead,
+            previewUrl: lastPreviewUrl,
+          }
+        : null;
+      renderPipContent(currentSnap);
+    } catch {
+      setPipNotice(
+        'Could not pop out the floating window in this frame. Click "Open Monitor 2 HUD" to put it on your second screen.'
+      );
+    }
+  }, [analysis, checkedActions, focusMode, goal, lastPreviewUrl, renderPipContent]);
+
+  useEffect(() => {
+    const unsub = subscribeHudState((incoming) => {
+      setCheckedActions(incoming.checkedActions || {});
+    });
+    return () => {
+      unsub();
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        pipWindowRef.current.close();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!analysis) return;
+    const snap: LiveHudSnapshot = {
+      updatedAt: Date.now(),
+      capturedAtLabel: analysis.capturedAtLabel,
+      focusMode,
+      goal,
+      summary: analysis.summary,
+      observations: analysis.observations,
+      nextActions: analysis.nextActions,
+      checkedActions,
+      tradeRead: analysis.tradeRead,
+      previewUrl: lastPreviewUrl,
+    };
+    publishHudState(snap);
+    renderPipContent(snap);
+  }, [analysis, checkedActions, focusMode, goal, lastPreviewUrl, renderPipContent]);
 
   const stopScreenShare = useCallback(() => {
     setAutoWatch(false);
@@ -164,6 +435,7 @@ export function CopilotWorkspace() {
       setErrorMsg(null);
       setIsAnalyzing(true);
       setLastPreviewUrl(previewUrl);
+      setLastImagePayload({ base64, mimeType });
 
       try {
         const res = await authFetch('/api/ai/analyze-screen', {
@@ -187,6 +459,21 @@ export function CopilotWorkspace() {
           nextActions: Array.isArray(data.nextActions) ? data.nextActions : [],
           workflowTitle: data.workflowTitle || 'Screen Copilot Action Plan',
           workflowSteps: Array.isArray(data.workflowSteps) ? data.workflowSteps : [],
+          tradeRead:
+            data.tradeRead && typeof data.tradeRead === 'object'
+              ? {
+                  bias: String(data.tradeRead.bias || 'Stand Aside'),
+                  convictionPct: Number.isFinite(Number(data.tradeRead.convictionPct))
+                    ? Math.max(0, Math.min(100, Math.round(Number(data.tradeRead.convictionPct))))
+                    : 50,
+                  setupGrade: String(data.tradeRead.setupGrade || 'Wait'),
+                  entryZone: String(data.tradeRead.entryZone || '—'),
+                  invalidation: String(data.tradeRead.invalidation || '—'),
+                  targets: String(data.tradeRead.targets || '—'),
+                  ifThenPlan: String(data.tradeRead.ifThenPlan || ''),
+                  trapWarning: String(data.tradeRead.trapWarning || ''),
+                }
+              : undefined,
           capturedAtLabel: new Date().toLocaleTimeString([], {
             hour: '2-digit',
             minute: '2-digit',
@@ -438,15 +725,17 @@ export function CopilotWorkspace() {
     }
   };
 
+  const hudUrl = buildHudUrl();
+
   return (
-    <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1.5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Screen Copilot & Desktop Control
+            Screen Copilot &amp; Desktop Control
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Share any browser tab, chart window, or desktop app for real-time AI vision guidance, or explore how far desktop takeover can reach.
+            Share any chart or browser tab for live AI vision guidance, and mirror the verdict live onto a second monitor or floating overlay.
           </p>
         </div>
 
@@ -478,15 +767,74 @@ export function CopilotWorkspace() {
 
       {activeTab === 'screen' ? (
         <div
-          className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+          className="space-y-4"
           onPaste={(e) => {
             const item = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'));
             const file = item?.getAsFile();
             if (file) handleScreenshotFile(file);
           }}
         >
+          {/* Dual-Screen Live Display Toolbar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Display Live on Both Screens
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Keep your chart on Monitor 1 and sync live bias, entries, stops, targets, and trap warnings onto Monitor 2 or a floating window.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href={hudUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Open Monitor 2 HUD</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => void openFloatingHud()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap ${
+                  pipActive
+                    ? 'border-green-500/60 text-green-600 dark:text-green-400 bg-green-50/50 dark:bg-green-950/30'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{pipActive ? 'Floating HUD Active' : 'Float Over Chart'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(hudUrl).then(() => {
+                    setCopiedHudLink(true);
+                    window.setTimeout(() => setCopiedHudLink(false), 2000);
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                {copiedHudLink ? (
+                  <Check className="w-3.5 h-3.5 text-green-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedHudLink ? 'Link Copied' : 'Copy HUD Link'}</span>
+              </button>
+            </div>
+          </div>
+
+          {pipNotice && (
+            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg px-3 py-2">
+              {pipNotice}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-5 items-start">
           {/* Left: Screen Capture & Live Video */}
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="min-w-0 xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 1. Share Screen or Upload Screenshot
@@ -613,38 +961,47 @@ export function CopilotWorkspace() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="space-y-1.5">
-                <label htmlFor="copilot-mode" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
                   Copilot Focus Mode
-                </label>
-                <select
-                  id="copilot-mode"
-                  value={focusMode}
-                  onChange={(e) => setFocusMode(e.target.value as 'assist' | 'trading' | 'tasks')}
-                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="assist">General Step-by-Step Guidance</option>
-                  <option value="trading">Trading Chart & Levels Vision</option>
-                  <option value="tasks">Extract Tasks & Action Items</option>
-                </select>
+                </span>
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                  {(
+                    [
+                      { id: 'trading', label: 'Trading Charts' },
+                      { id: 'assist', label: 'General' },
+                      { id: 'tasks', label: 'Tasks' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setFocusMode(m.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        focusMode === m.id
+                          ? m.id === 'trading'
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Auto-Watch Interval
-                </span>
-                <label className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoWatch}
-                    disabled={!isSharing}
-                    onChange={(e) => setAutoWatch(e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                  />
-                  <span>Check screen every 15s while sharing</span>
-                </label>
-              </div>
+              <label className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoWatch}
+                  disabled={!isSharing}
+                  onChange={(e) => setAutoWatch(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>Auto-watch &amp; sync both screens every 15s while sharing</span>
+              </label>
             </div>
 
             <div className="space-y-1.5">
@@ -656,23 +1013,49 @@ export function CopilotWorkspace() {
                 type="text"
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
-                placeholder="e.g. Tell me where key resistance sits on this chart, or guide me through this settings page"
+                placeholder="e.g. Call out XAUUSD key levels, fakeout traps, and best entry/stop"
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
             {errorMsg && (
-              <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-                {errorMsg}
-              </p>
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <p className="text-xs text-red-700 dark:text-red-300 leading-relaxed min-w-0 break-words">
+                  {errorMsg}
+                </p>
+                {(isSharing || lastImagePayload) && (
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => {
+                      if (isSharing) {
+                        void captureAndAnalyze();
+                      } else if (lastImagePayload && lastPreviewUrl) {
+                        void analyzeImagePayload(
+                          lastImagePayload.base64,
+                          lastImagePayload.mimeType,
+                          lastPreviewUrl
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isAnalyzing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>Retry Now</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
           {/* Right: Structured Copilot Output */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+          <div className="min-w-0 xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                2. Live Guidance & Actions
+                2. Live Guidance &amp; Actions
               </h2>
               {analysis && (
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
@@ -692,6 +1075,105 @@ export function CopilotWorkspace() {
               </div>
             ) : (
               <div className="space-y-4">
+                {analysis.tradeRead && (
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-slate-950 p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
+                          Trading Vision Verdict
+                        </p>
+                        <div className="flex items-baseline gap-2.5 flex-wrap">
+                          <span
+                            className={`text-base font-bold ${
+                              analysis.tradeRead.bias.toLowerCase().includes('bull')
+                                ? 'text-green-700 dark:text-green-400'
+                                : analysis.tradeRead.bias.toLowerCase().includes('bear')
+                                ? 'text-red-700 dark:text-red-400'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {analysis.tradeRead.bias}
+                          </span>
+                          <span className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                            Grade {analysis.tradeRead.setupGrade}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Conviction</p>
+                        <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {analysis.tradeRead.convictionPct}%
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          analysis.tradeRead.bias.toLowerCase().includes('bull')
+                            ? 'bg-green-600'
+                            : analysis.tradeRead.bias.toLowerCase().includes('bear')
+                            ? 'bg-red-600'
+                            : 'bg-blue-600'
+                        }`}
+                        style={{ width: `${analysis.tradeRead.convictionPct}%` }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                      <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">Entry / Trigger</p>
+                        <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+                          {analysis.tradeRead.entryZone}
+                        </p>
+                      </div>
+                      <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                        <p className="text-[10px] font-medium text-red-600 dark:text-red-400">Stop / Invalidation</p>
+                        <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+                          {analysis.tradeRead.invalidation}
+                        </p>
+                      </div>
+                      <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                        <p className="text-[10px] font-medium text-green-600 dark:text-green-400">Targets (T1 / T2)</p>
+                        <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+                          {analysis.tradeRead.targets}
+                        </p>
+                      </div>
+                    </div>
+
+                    {analysis.tradeRead.ifThenPlan && (
+                      <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                        <span className="font-semibold">Game Plan: </span>
+                        {analysis.tradeRead.ifThenPlan}
+                      </p>
+                    )}
+
+                    {analysis.tradeRead.trapWarning && (
+                      <div className="flex items-start gap-2 rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                        <span>
+                          <strong className="font-semibold">Trap Warning: </strong>
+                          {analysis.tradeRead.trapWarning}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Educational decision support — size with hard stops.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('trading')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
+                      >
+                        <BarChart3 className="w-3 h-3" aria-hidden="true" />
+                        <span>Open Trading Lab</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
                   <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
                     What BRIVS Sees
@@ -754,11 +1236,19 @@ export function CopilotWorkspace() {
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
-                    {[
-                      'What should I click next?',
-                      'Spot any risks or errors',
-                      'Draft a reply for this screen',
-                    ].map((chip) => (
+                    {(focusMode === 'trading'
+                      ? [
+                          'Exact entry, stop & target?',
+                          'Where is the trap/fakeout?',
+                          'Bull vs Bear odds?',
+                          'Should I wait or enter?',
+                        ]
+                      : [
+                          'What should I click next?',
+                          'Spot any risks or errors',
+                          'Draft a reply for this screen',
+                        ]
+                    ).map((chip) => (
                       <button
                         key={chip}
                         type="button"
@@ -841,6 +1331,7 @@ export function CopilotWorkspace() {
                 </div>
               </div>
             )}
+          </div>
           </div>
         </div>
       ) : (

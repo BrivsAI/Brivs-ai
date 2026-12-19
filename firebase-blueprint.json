@@ -20,7 +20,7 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Free", "Starter", "Pro", "Ultimate"]
+          "enum": ["Free", "Standard", "Starter", "Pro", "Ultimate"]
         },
         "subscriptionStatus": {
           "type": "string",
@@ -58,7 +58,7 @@
     },
     "AccessCode": {
       "title": "Access Code",
-      "description": "Single-use SHA-256 hashed membership activation code for Fourthwall or Venmo buyers.",
+      "description": "Single-use SHA-256 hashed membership activation code for Venmo direct or promo gift passes.",
       "type": "object",
       "properties": {
         "codeHint": {
@@ -67,7 +67,7 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Starter", "Pro", "Ultimate"]
+          "enum": ["Standard", "Starter", "Pro", "Ultimate"]
         },
         "source": {
           "type": "string",
@@ -122,7 +122,7 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Starter", "Pro", "Ultimate"]
+          "enum": ["Standard", "Starter", "Pro", "Ultimate"]
         },
         "amountUsd": {
           "type": "number"
@@ -349,7 +349,7 @@
     },
     "/accessCodes/{codeId}": {
       "schema": { "$ref": "#/entities/AccessCode" },
-      "description": "Single-use SHA-256 hashed activation codes for Fourthwall and Venmo buyers."
+      "description": "Single-use SHA-256 hashed activation codes for Venmo direct and promo gift passes."
     },
     "/paymentRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PaymentRequest" },

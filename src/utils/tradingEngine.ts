@@ -1200,3 +1200,491 @@ export function simulateMonteCarloEquity(config: MonteCarloConfig): MonteCarloRe
   };
 }
 
+export type PlaybookBias =
+  | 'Strong Bullish'
+  | 'Bullish Lean'
+  | 'Neutral / Range'
+  | 'Bearish Lean'
+  | 'Strong Bearish';
+
+export type SetupGrade = 'A+' | 'A' | 'B' | 'C' | 'Wait';
+
+export interface PlaybookFactor {
+  name: string;
+  signal: 'Bullish' | 'Bearish' | 'Neutral';
+  score: number;
+  detail: string;
+}
+
+export interface PlaybookScenario {
+  label: 'Bull Case' | 'Base / Range' | 'Bear Case';
+  probabilityPct: number;
+  targetZone: string;
+  trigger: string;
+}
+
+export interface MarketPlaybook {
+  bias: PlaybookBias;
+  direction: 'Long' | 'Short' | 'Wait';
+  confluenceScore: number; // -100 to +100
+  confidencePct: number;   // 0 to 100
+  grade: SetupGrade;
+  actionHeadline: string;
+  entryLow: number;
+  entryHigh: number;
+  stopLoss: number;
+  target1: number;
+  target2: number;
+  riskRewardRatio: number;
+  breakevenWinRatePct: number;
+  factors: PlaybookFactor[];
+  scenarios: PlaybookScenario[];
+  executionRules: string[];
+  trapWarning: string;
+}
+
+export function computeMarketPlaybook(summary: MarketAnalysisSummary): MarketPlaybook {
+  const price = Math.max(0.01, summary.latestClose);
+  const atr =
+    summary.atr14 !== null && summary.atr14 > 0
+      ? summary.atr14
+      : Math.max(price * 0.018, (summary.highRange - summary.lowRange) / Math.max(6, summary.barCount * 0.4));
+
+  const factors: PlaybookFactor[] = [];
+  let totalScore = 0;
+
+  // 1. Trend Structure (Close vs 20/50 SMA) — weight +/- 28
+  if (summary.sma20 !== null && summary.sma50 !== null) {
+    if (price > summary.sma20 && summary.sma20 > summary.sma50) {
+      totalScore += 28;
+      factors.push({
+        name: 'Trend Structure',
+        signal: 'Bullish',
+        score: 28,
+        detail: `Price ($${price.toFixed(2)}) > 20 SMA ($${summary.sma20.toFixed(2)}) > 50 SMA ($${summary.sma50.toFixed(2)}).`,
+      });
+    } else if (price < summary.sma20 && summary.sma20 < summary.sma50) {
+      totalScore -= 28;
+      factors.push({
+        name: 'Trend Structure',
+        signal: 'Bearish',
+        score: -28,
+        detail: `Price ($${price.toFixed(2)}) < 20 SMA ($${summary.sma20.toFixed(2)}) < 50 SMA ($${summary.sma50.toFixed(2)}).`,
+      });
+    } else if (price > summary.sma50) {
+      totalScore += 10;
+      factors.push({
+        name: 'Trend Structure',
+        signal: 'Bullish',
+        score: 10,
+        detail: `Price above 50 SMA ($${summary.sma50.toFixed(2)}) but moving averages are transitioning.`,
+      });
+    } else {
+      totalScore -= 10;
+      factors.push({
+        name: 'Trend Structure',
+        signal: 'Bearish',
+        score: -10,
+        detail: `Price below 50 SMA ($${summary.sma50.toFixed(2)}) with mixed moving averages.`,
+      });
+    }
+  } else if (summary.sma20 !== null) {
+    const s = price >= summary.sma20 ? 14 : -14;
+    totalScore += s;
+    factors.push({
+      name: 'Trend Structure',
+      signal: s > 0 ? 'Bullish' : 'Bearish',
+      score: s,
+      detail: `Trading ${s > 0 ? 'above' : 'below'} 20 SMA ($${summary.sma20.toFixed(2)}).`,
+    });
+  } else {
+    factors.push({
+      name: 'Trend Structure',
+      signal: 'Neutral',
+      score: 0,
+      detail: 'Limited history for SMA alignment.',
+    });
+  }
+
+  // 2. Fast Momentum (9 EMA vs 21 EMA) — weight +/- 22
+  if (summary.ema9 !== null && summary.ema21 !== null) {
+    const spreadPct = ((summary.ema9 - summary.ema21) / price) * 100;
+    if (spreadPct > 0.25 && price >= summary.ema9 * 0.995) {
+      totalScore += 22;
+      factors.push({
+        name: '9 / 21 EMA Momentum',
+        signal: 'Bullish',
+        score: 22,
+        detail: `9 EMA leading 21 EMA by +${spreadPct.toFixed(2)}% with buyers defending dips.`,
+      });
+    } else if (spreadPct < -0.25 && price <= summary.ema9 * 1.005) {
+      totalScore -= 22;
+      factors.push({
+        name: '9 / 21 EMA Momentum',
+        signal: 'Bearish',
+        score: -22,
+        detail: `9 EMA trailing 21 EMA by ${spreadPct.toFixed(2)}% under selling pressure.`,
+      });
+    } else {
+      const minor = spreadPct >= 0 ? 6 : -6;
+      totalScore += minor;
+      factors.push({
+        name: '9 / 21 EMA Momentum',
+        signal: 'Neutral',
+        score: minor,
+        detail: `Fast EMAs compressed (${spreadPct >= 0 ? '+' : ''}${spreadPct.toFixed(2)}%) — breakout or chop ahead.`,
+      });
+    }
+  } else {
+    factors.push({
+      name: '9 / 21 EMA Momentum',
+      signal: 'Neutral',
+      score: 0,
+      detail: 'Insufficient bars for 9/21 EMA read.',
+    });
+  }
+
+  // 3. MACD Confirmation — weight +/- 18
+  if (summary.macd !== null && summary.macdSignal !== null) {
+    const hist = summary.macd - summary.macdSignal;
+    if (hist > 0 && summary.macd >= 0) {
+      totalScore += 18;
+      factors.push({
+        name: 'MACD Impulse',
+        signal: 'Bullish',
+        score: 18,
+        detail: `MACD (${summary.macd.toFixed(2)}) positive and above signal (${summary.macdSignal.toFixed(2)}).`,
+      });
+    } else if (hist > 0) {
+      totalScore += 9;
+      factors.push({
+        name: 'MACD Impulse',
+        signal: 'Bullish',
+        score: 9,
+        detail: `Early bullish histogram curl (+${hist.toFixed(2)}) below zero line.`,
+      });
+    } else if (hist < 0 && summary.macd <= 0) {
+      totalScore -= 18;
+      factors.push({
+        name: 'MACD Impulse',
+        signal: 'Bearish',
+        score: -18,
+        detail: `MACD (${summary.macd.toFixed(2)}) negative and below signal (${summary.macdSignal.toFixed(2)}).`,
+      });
+    } else {
+      totalScore -= 9;
+      factors.push({
+        name: 'MACD Impulse',
+        signal: 'Bearish',
+        score: -9,
+        detail: `Bearish momentum fade (${hist.toFixed(2)}) above zero line.`,
+      });
+    }
+  } else {
+    factors.push({
+      name: 'MACD Impulse',
+      signal: 'Neutral',
+      score: 0,
+      detail: 'Insufficient history for MACD.',
+    });
+  }
+
+  // 4. RSI (14) Zone — weight +/- 14
+  if (summary.rsi14 !== null) {
+    if (summary.rsi14 >= 52 && summary.rsi14 <= 69) {
+      totalScore += 14;
+      factors.push({
+        name: 'RSI (14) Regime',
+        signal: 'Bullish',
+        score: 14,
+        detail: `RSI ${summary.rsi14.toFixed(1)} sits in healthy bullish expansion zone.`,
+      });
+    } else if (summary.rsi14 > 74) {
+      totalScore -= 8;
+      factors.push({
+        name: 'RSI (14) Regime',
+        signal: 'Neutral',
+        score: -8,
+        detail: `RSI ${summary.rsi14.toFixed(1)} is overbought — high risk of chasing a pullback.`,
+      });
+    } else if (summary.rsi14 < 30) {
+      totalScore += 8;
+      factors.push({
+        name: 'RSI (14) Regime',
+        signal: 'Neutral',
+        score: 8,
+        detail: `RSI ${summary.rsi14.toFixed(1)} is oversold — watch for snap-back bounce confirmation.`,
+      });
+    } else if (summary.rsi14 <= 46) {
+      totalScore -= 14;
+      factors.push({
+        name: 'RSI (14) Regime',
+        signal: 'Bearish',
+        score: -14,
+        detail: `RSI ${summary.rsi14.toFixed(1)} signals bearish control.`,
+      });
+    } else {
+      factors.push({
+        name: 'RSI (14) Regime',
+        signal: 'Neutral',
+        score: 0,
+        detail: `RSI ${summary.rsi14.toFixed(1)} is balanced near midline.`,
+      });
+    }
+  } else {
+    factors.push({
+      name: 'RSI (14) Regime',
+      signal: 'Neutral',
+      score: 0,
+      detail: 'Insufficient history for RSI.',
+    });
+  }
+
+  // 5. Volume Conviction — weight +/- 10
+  const volBoost = summary.volumeRatio >= 1.25 ? 10 : summary.volumeRatio >= 1.0 ? 5 : -4;
+  const volSigned = totalScore >= 0 ? volBoost : -volBoost;
+  if (summary.volumeRatio >= 1.25) {
+    totalScore += volSigned;
+    factors.push({
+      name: 'Volume Conviction',
+      signal: totalScore >= 0 ? 'Bullish' : 'Bearish',
+      score: volSigned,
+      detail: `Volume running ${summary.volumeRatio.toFixed(2)}x average — institutional participation confirming move.`,
+    });
+  } else if (summary.volumeRatio < 0.8) {
+    factors.push({
+      name: 'Volume Conviction',
+      signal: 'Neutral',
+      score: 0,
+      detail: `Light volume (${summary.volumeRatio.toFixed(2)}x avg) — higher fakeout probability.`,
+    });
+  } else {
+    totalScore += Math.round(volSigned * 0.5);
+    factors.push({
+      name: 'Volume Conviction',
+      signal: 'Neutral',
+      score: Math.round(volSigned * 0.5),
+      detail: `Normal volume (${summary.volumeRatio.toFixed(2)}x avg).`,
+    });
+  }
+
+  // 6. Range Position — weight +/- 8
+  const rangeSpan = Math.max(0.01, summary.highRange - summary.lowRange);
+  const posPct = ((price - summary.lowRange) / rangeSpan) * 100;
+  if (posPct >= 70) {
+    totalScore += 8;
+    factors.push({
+      name: 'Range Location',
+      signal: 'Bullish',
+      score: 8,
+      detail: `Closing near upper ${Math.round(posPct)}% of visible range — buyers in control.`,
+    });
+  } else if (posPct <= 30) {
+    totalScore -= 8;
+    factors.push({
+      name: 'Range Location',
+      signal: 'Bearish',
+      score: -8,
+      detail: `Closing near lower ${Math.round(posPct)}% of visible range — supply pressing lows.`,
+    });
+  } else {
+    factors.push({
+      name: 'Range Location',
+      signal: 'Neutral',
+      score: 0,
+      detail: `Mid-range (${Math.round(posPct)}% of range) — wait for range edge or clean trigger.`,
+    });
+  }
+
+  const confluenceScore = Math.max(-100, Math.min(100, Math.round(totalScore)));
+  const absScore = Math.abs(confluenceScore);
+
+  let bias: PlaybookBias = 'Neutral / Range';
+  let direction: MarketPlaybook['direction'] = 'Wait';
+  if (confluenceScore >= 55) {
+    bias = 'Strong Bullish';
+    direction = 'Long';
+  } else if (confluenceScore >= 24) {
+    bias = 'Bullish Lean';
+    direction = 'Long';
+  } else if (confluenceScore <= -55) {
+    bias = 'Strong Bearish';
+    direction = 'Short';
+  } else if (confluenceScore <= -24) {
+    bias = 'Bearish Lean';
+    direction = 'Short';
+  }
+
+  let grade: SetupGrade = 'Wait';
+  if (absScore >= 72 && summary.volumeRatio >= 1.0) grade = 'A+';
+  else if (absScore >= 55) grade = 'A';
+  else if (absScore >= 36) grade = 'B';
+  else if (absScore >= 24) grade = 'C';
+
+  // Probability-weighted Bull / Base / Bear always summing to 100%
+  const rawBull = Math.round(Math.max(12, Math.min(72, 34 + confluenceScore * 0.42)));
+  const rawBear = Math.round(Math.max(12, Math.min(72, 34 - confluenceScore * 0.42)));
+  const rawBase = Math.max(10, 100 - rawBull - rawBear);
+  const normDrift = 100 - (rawBull + rawBase + rawBear);
+  const bullProb = rawBull + normDrift;
+
+  const round2 = (n: number) => Number(Math.max(0.01, n).toFixed(2));
+  const nearestSupport =
+    [...summary.supportLevels].filter((s) => s < price).pop() ?? round2(price - atr * 1.4);
+  const nearestResistance =
+    summary.resistanceLevels.find((r) => r > price) ?? round2(price + atr * 1.4);
+
+  let entryLow = round2(price - atr * 0.25);
+  let entryHigh = round2(price + atr * 0.15);
+  let stopLoss = round2(Math.min(nearestSupport - atr * 0.35, price - atr * 1.35));
+  let target1 = round2(price + Math.max(atr * 1.8, (price - stopLoss) * 1.5));
+  let target2 = round2(price + Math.max(atr * 3.0, (price - stopLoss) * 2.5));
+
+  if (direction === 'Short') {
+    entryLow = round2(price - atr * 0.15);
+    entryHigh = round2(price + atr * 0.25);
+    stopLoss = round2(Math.max(nearestResistance + atr * 0.35, price + atr * 1.35));
+    target1 = round2(Math.max(0.01, price - Math.max(atr * 1.8, (stopLoss - price) * 1.5)));
+    target2 = round2(Math.max(0.01, price - Math.max(atr * 3.0, (stopLoss - price) * 2.5)));
+  } else if (direction === 'Wait') {
+    entryLow = round2(nearestSupport);
+    entryHigh = round2(nearestResistance);
+    stopLoss = round2(nearestSupport - atr * 1.1);
+    target1 = round2(nearestResistance);
+    target2 = round2(nearestResistance + atr * 1.6);
+  }
+
+  const refEntry = (entryLow + entryHigh) / 2;
+  const riskDist = Math.max(0.01, Math.abs(refEntry - stopLoss));
+  const rewardDist = Math.abs(target2 - refEntry);
+  const riskRewardRatio = Number((rewardDist / riskDist).toFixed(2));
+  const breakevenWinRatePct = Number(((1 / (1 + Math.max(0.1, riskRewardRatio))) * 100).toFixed(1));
+  const confidencePct = Math.max(30, Math.min(92, Math.round(45 + absScore * 0.48)));
+
+  const actionHeadline =
+    direction === 'Long'
+      ? `Favor Long on pullback into $${entryLow.toFixed(2)}–$${entryHigh.toFixed(2)} (stop below $${stopLoss.toFixed(2)}).`
+      : direction === 'Short'
+      ? `Favor Short on rejection near $${entryLow.toFixed(2)}–$${entryHigh.toFixed(2)} (stop above $${stopLoss.toFixed(2)}).`
+      : `Stand aside in chop — wait for a clean break above $${nearestResistance.toFixed(2)} or bounce at $${nearestSupport.toFixed(2)}.`;
+
+  const trapWarning =
+    direction === 'Long' && summary.rsi14 !== null && summary.rsi14 > 70
+      ? 'RSI is stretched above 70 — avoid market-buying breakout spikes. Let price retest support first.'
+      : direction === 'Short' && summary.rsi14 !== null && summary.rsi14 < 32
+      ? 'RSI is deeply oversold below 32 — high risk of a sharp short-squeeze bounce before continuation.'
+      : summary.volumeRatio < 0.85
+      ? 'Below-average volume increases fakeout risk — wait for a candle close + volume expansion before sizing up.'
+      : direction === 'Wait'
+      ? 'Indicators disagree — forcing a trade mid-range erodes edge. Protect capital for A/B setups.'
+      : `Invalidation is clear at $${stopLoss.toFixed(2)} — if a session closes past it, step aside immediately.`;
+
+  const executionRules =
+    direction === 'Long'
+      ? [
+          `If price pulls back into $${entryLow.toFixed(2)}–$${entryHigh.toFixed(2)} and holds, enter with max 1% account risk.`,
+          `Place hard stop-loss at $${stopLoss.toFixed(2)}; trim 50% at T1 ($${target1.toFixed(2)}) and move stop to breakeven.`,
+          `Trail runner toward T2 ($${target2.toFixed(2)}) if volume stays above 1.0x average.`,
+        ]
+      : direction === 'Short'
+      ? [
+          `If price rejects $${entryLow.toFixed(2)}–$${entryHigh.toFixed(2)} on weakness, enter short with max 1% account risk.`,
+          `Keep hard invalidation stop at $${stopLoss.toFixed(2)}; cover 50% at T1 ($${target1.toFixed(2)}) and lower stop to entry.`,
+          `Hold runner toward T2 ($${target2.toFixed(2)}) only while lower-high structure stays intact.`,
+        ]
+      : [
+          `Do not chase inside $${nearestSupport.toFixed(2)}–$${nearestResistance.toFixed(2)}.`,
+          `Long trigger: decisive close above $${nearestResistance.toFixed(2)} with >1.2x volume.`,
+          `Short trigger: decisive break below $${nearestSupport.toFixed(2)} with weak bounce attempts.`,
+        ];
+
+  return {
+    bias,
+    direction,
+    confluenceScore,
+    confidencePct,
+    grade,
+    actionHeadline,
+    entryLow,
+    entryHigh,
+    stopLoss,
+    target1,
+    target2,
+    riskRewardRatio,
+    breakevenWinRatePct,
+    factors,
+    scenarios: [
+      {
+        label: 'Bull Case',
+        probabilityPct: bullProb,
+        targetZone: `$${round2(price + atr * 1.6).toFixed(2)} – $${round2(price + atr * 3.1).toFixed(2)}`,
+        trigger: `Sustained hold above $${nearestResistance.toFixed(2)} or 9/21 EMA dip buy on expanding volume.`,
+      },
+      {
+        label: 'Base / Range',
+        probabilityPct: rawBase,
+        targetZone: `$${nearestSupport.toFixed(2)} – $${nearestResistance.toFixed(2)}`,
+        trigger: 'Sideways digestion while moving averages catch up to price.',
+      },
+      {
+        label: 'Bear Case',
+        probabilityPct: rawBear,
+        targetZone: `$${round2(price - atr * 3.1).toFixed(2)} – $${round2(price - atr * 1.5).toFixed(2)}`,
+        trigger: `Clean break and daily close below $${nearestSupport.toFixed(2)}.`,
+      },
+    ],
+    executionRules,
+    trapWarning,
+  };
+}
+
+export interface ScannerSignalInput {
+  price: number | null;
+  rsi14: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  volumeRatio: number | null;
+  dayChangePct: number | null;
+  ok: boolean;
+}
+
+export function scoreScannerRow(row: ScannerSignalInput): {
+  score: number;
+  grade: SetupGrade;
+  verdict: 'Bullish' | 'Bearish' | 'Wait';
+} {
+  if (!row.ok || row.price === null) {
+    return { score: 0, grade: 'Wait', verdict: 'Wait' };
+  }
+  let s = 0;
+  if (row.sma20 !== null && row.sma50 !== null) {
+    if (row.price > row.sma20 && row.sma20 > row.sma50) s += 38;
+    else if (row.price < row.sma20 && row.sma20 < row.sma50) s -= 38;
+    else if (row.price > row.sma50) s += 14;
+    else s -= 14;
+  } else if (row.sma20 !== null) {
+    s += row.price >= row.sma20 ? 18 : -18;
+  }
+
+  if (row.rsi14 !== null) {
+    if (row.rsi14 >= 53 && row.rsi14 <= 69) s += 24;
+    else if (row.rsi14 <= 45 && row.rsi14 >= 31) s -= 24;
+    else if (row.rsi14 > 74) s -= 10;
+    else if (row.rsi14 < 29) s += 12;
+  }
+
+  if (row.dayChangePct !== null) {
+    s += Math.max(-18, Math.min(18, Math.round(row.dayChangePct * 4)));
+  }
+
+  if (row.volumeRatio !== null && row.volumeRatio >= 1.2) {
+    s += s >= 0 ? 16 : -16;
+  }
+
+  const clamped = Math.max(-100, Math.min(100, Math.round(s)));
+  const abs = Math.abs(clamped);
+  const grade: SetupGrade =
+    abs >= 70 ? 'A+' : abs >= 52 ? 'A' : abs >= 34 ? 'B' : abs >= 22 ? 'C' : 'Wait';
+  const verdict = clamped >= 22 ? 'Bullish' : clamped <= -22 ? 'Bearish' : 'Wait';
+  return { score: clamped, grade, verdict };
+}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Download,
+  Film,
   Image as ImageIcon,
   Loader2,
   MessageSquare,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
+import { PromoVideoAdStudio } from './PromoVideoAdStudio';
 
 interface GeneratedArtwork {
   id: string;
@@ -75,6 +77,7 @@ export function ImagesWorkspace() {
     launchChatWithPrompt,
   } = useWorkspace();
 
+  const [studioTab, setStudioTab] = useState<'images' | 'video'>('images');
   const [mode, setMode] = useState<'graphic' | 'photo'>('graphic');
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(STYLE_PRESETS[0]);
@@ -286,22 +289,59 @@ export function ImagesWorkspace() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Image Studio
+            Image &amp; Ad Studio
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Create downloadable PNG & SVG graphics right away at $0 with Groq or OpenRouter, or render raster diffusion photos with OpenRouter credits or HF_TOKEN.
+            {studioTab === 'images'
+              ? 'Create downloadable PNG & SVG graphics right away at $0 with Groq or OpenRouter, or render raster diffusion photos with OpenRouter credits or HF_TOKEN.'
+              : 'Preview, customize, and export a 15-second launch promo video ad ready for TikTok, Reels, Shorts, or X.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={fillExample}
-          className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-        >
-          Try Example: Brand Mark
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setStudioTab('images')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                studioTab === 'images'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Image Generator</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioTab('video')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                studioTab === 'video'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Promo Video Ad</span>
+            </button>
+          </div>
+
+          {studioTab === 'images' && (
+            <button
+              type="button"
+              onClick={fillExample}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              Try Example: Brand Mark
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {studioTab === 'video' ? (
+        <PromoVideoAdStudio />
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Controls Panel */}
         <form
           onSubmit={handleGenerate}
@@ -638,6 +678,7 @@ export function ImagesWorkspace() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

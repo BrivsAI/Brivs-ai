@@ -15,11 +15,14 @@ import {
   Moon,
   Plus,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
   X,
 } from 'lucide-react';
+import { AdminToolbar } from './components/AdminToolbar';
+import { AdminWorkspace } from './components/AdminWorkspace';
 import { BrivsLogo } from './components/BrivsLogo';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { CommandPalette } from './components/CommandPalette';
@@ -30,10 +33,13 @@ import { FocusQuickCapture } from './components/FocusQuickCapture';
 import { HomeLaunchpad } from './components/HomeLaunchpad';
 import { ImagesWorkspace } from './components/ImagesWorkspace';
 import { MakeWorkspace } from './components/MakeWorkspace';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OpsWorkspace } from './components/OpsWorkspace';
 import { PersonalizeModal } from './components/PersonalizeModal';
 import { PlansWorkspace } from './components/PlansWorkspace';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
+import { TradingHudView } from './components/TradingHudView';
 import { TradingWorkspace } from './components/TradingWorkspace';
 import { UpdatesFeedbackModal } from './components/UpdatesFeedbackModal';
 import { WorkflowsWorkspace } from './components/WorkflowsWorkspace';
@@ -109,6 +115,8 @@ function WorkspaceShell() {
   const currentTitle =
     activeView === 'plans'
       ? 'Plans & Usage'
+      : activeView === 'admin'
+      ? 'Admin & Revenue'
       : ALL_NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Home';
 
   const selectView = (view: WorkspaceView) => {
@@ -201,6 +209,23 @@ function WorkspaceShell() {
           </span>
         </button>
 
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => selectView('admin')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+              activeView === 'admin'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Admin &amp; Revenue</span>
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -244,6 +269,8 @@ function WorkspaceShell() {
             <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </span>
         </button>
+
+        <PWAInstallButton />
 
         <div className="px-3 pt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
           {isSyncing
@@ -329,32 +356,42 @@ function WorkspaceShell() {
           </div>
         </header>
 
+        <AdminToolbar />
+
         <main className="flex-1">
-          {activeView === 'home' && <HomeLaunchpad />}
-          {activeView === 'chat' && <ChatWorkspace />}
-          {activeView === 'make' && <MakeWorkspace />}
-          {activeView === 'hub' && <OpsWorkspace />}
-          {activeView === 'images' && <ImagesWorkspace />}
-          {activeView === 'workflows' && <WorkflowsWorkspace />}
-          {activeView === 'trading' && <TradingWorkspace />}
-          {activeView === 'research' && <ResearchWorkspace />}
-          {activeView === 'files' && <FilesWorkspace />}
-          {activeView === 'copilot' && <CopilotWorkspace />}
-          {activeView === 'plans' && <PlansWorkspace />}
+          <ErrorBoundary key={activeView}>
+            {activeView === 'home' && <HomeLaunchpad />}
+            {activeView === 'chat' && <ChatWorkspace />}
+            {activeView === 'make' && <MakeWorkspace />}
+            {activeView === 'hub' && <OpsWorkspace />}
+            {activeView === 'images' && <ImagesWorkspace />}
+            {activeView === 'workflows' && <WorkflowsWorkspace />}
+            {activeView === 'trading' && <TradingWorkspace />}
+            {activeView === 'research' && <ResearchWorkspace />}
+            {activeView === 'files' && <FilesWorkspace />}
+            {activeView === 'copilot' && <CopilotWorkspace />}
+            {activeView === 'plans' && <PlansWorkspace />}
+            {activeView === 'admin' && <AdminWorkspace />}
+          </ErrorBoundary>
         </main>
       </div>
       <PersonalizeModal />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <UpdatesFeedbackModal open={updatesOpen} onClose={() => setUpdatesOpen(false)} />
+      <OfflineIndicator />
     </div>
   );
 }
 
 export default function App() {
+  const isHudMode =
+    typeof window !== 'undefined' &&
+    ['1', 'true'].includes(new URLSearchParams(window.location.search).get('hud') || '');
+
   return (
     <ErrorBoundary>
       <WorkspaceProvider>
-        <WorkspaceShell />
+        {isHudMode ? <TradingHudView /> : <WorkspaceShell />}
       </WorkspaceProvider>
     </ErrorBoundary>
   );

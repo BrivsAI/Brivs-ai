@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveEffectiveTier, UsageLimiter } from './rateLimit.ts';
+import { resolveEffectiveTier, ServerAnalyticsTracker, UsageLimiter } from './rateLimit.ts';
 
 test('resolveEffectiveTier enforces verified admin and active paid subscriptions', () => {
   assert.equal(resolveEffectiveTier({ isAuthenticated: false }), 'Guest');
@@ -32,6 +32,26 @@ test('resolveEffectiveTier enforces verified admin and active paid subscriptions
       subscriptionStatus: 'trial',
     }),
     'Free'
+  );
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'buyer@example.com',
+      emailVerified: true,
+      plan: 'Standard',
+      subscriptionStatus: 'active',
+    }),
+    'Standard'
+  );
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'legacy@example.com',
+      emailVerified: true,
+      plan: 'Starter',
+      subscriptionStatus: 'active',
+    }),
+    'Standard'
   );
   assert.equal(
     resolveEffectiveTier({
@@ -123,4 +143,22 @@ test('UsageLimiter blocks burst flooding and respects tier quotas', () => {
     }).allowed,
     true
   );
+});
+
+test('ServerAnalyticsTracker aggregates provider hits, fallbacks, and endpoints', () => {
+  const tracker = new ServerAnalyticsTracker();
+  tracker.recordSuccess({ endpoint: '/api/ai/chat', tier: 'Pro', kind: 'message', provider: 'gemini' });
+  tracker.recordSuccess({ endpoint: '/api/ai/chat', tier: 'Free', kind: 'message', provider: 'openrouter', usedFallback: true });
+  tracker.recordSuccess({ endpoint: '/api/ai/research', tier: 'Ultimate', kind: 'analysis', provider: 'gemini' });
+  tracker.recordError();
+
+  const snap = tracker.snapshot();
+  assert.equal(snap.totalAiRequests, 3);
+  assert.equal(snap.totalMessages, 2);
+  assert.equal(snap.totalAnalyses, 1);
+  assert.equal(snap.totalFallbacks, 1);
+  assert.equal(snap.totalErrors, 1);
+  assert.equal(snap.providerHits.gemini, 2);
+  assert.equal(snap.providerHits.openrouter, 1);
+  assert.equal(snap.topEndpoints[0].endpoint, '/api/ai/chat');
 });

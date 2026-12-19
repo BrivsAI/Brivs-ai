@@ -67,19 +67,44 @@ export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions
 
 export const GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
 export const GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
-export const OPENROUTER_FREE_MODEL = 'google/gemma-4-26b-a4b-it:free';
-export const OPENROUTER_FREE_VISION_MODEL = 'google/gemma-4-26b-a4b-it:free';
+export const OPENROUTER_FREE_MODEL = 'google/gemma-4-31b-it:free';
+export const OPENROUTER_FREE_VISION_MODEL = 'google/gemma-4-31b-it:free';
 export const OPENROUTER_FREE_FALLBACK_MODELS = [
-  'google/gemma-4-26b-a4b-it:free',
   'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
   'openrouter/free',
 ];
 export const OPENROUTER_FREE_VISION_MODELS = [
-  'google/gemma-4-26b-a4b-it:free',
+  'openrouter/free',
   'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
 ];
+
+export type GeminiThinkingLevel = 'low' | 'medium' | 'high';
+
+export function resolveGeminiThinkingLevel(params: {
+  tier?: string;
+  depth?: 'fast' | 'deep' | 'plan';
+  task?: 'chat' | 'analysis' | 'polish';
+}): GeminiThinkingLevel {
+  if (params.task === 'polish' || params.depth === 'fast') {
+    return 'low';
+  }
+  if (params.depth === 'deep' || params.depth === 'plan') {
+    return params.tier === 'Ultimate' || params.tier === 'Admin' || params.tier === 'Pro'
+      ? 'high'
+      : 'medium';
+  }
+  if (params.task === 'analysis') {
+    return params.tier === 'Ultimate' || params.tier === 'Admin' ? 'high' : 'medium';
+  }
+  if (params.tier === 'Ultimate' || params.tier === 'Admin') {
+    return 'medium';
+  }
+  return 'low';
+}
 
 export function getAvailableProviders(config: ProviderConfig): AiProviderName[] {
   const providers: AiProviderName[] = [];
@@ -99,7 +124,12 @@ export function shouldFallbackFromGemini(err: unknown): boolean {
     raw.includes('403') ||
     raw.includes('not configured') ||
     raw.includes('resource_exhausted') ||
-    raw.includes('429')
+    raw.includes('429') ||
+    raw.includes('503') ||
+    raw.includes('502') ||
+    raw.includes('504') ||
+    raw.includes('overloaded') ||
+    raw.includes('temporarily unavailable')
   );
 }
 
@@ -198,9 +228,35 @@ export function formatProviderError(
     };
   }
 
+  if (
+    lower.includes('503') ||
+    lower.includes('502') ||
+    lower.includes('504') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('content safety screening') ||
+    lower.includes('overloaded') ||
+    lower.includes('provider returned error') ||
+    lower.includes('upstream')
+  ) {
+    return {
+      status: 503,
+      message:
+        'The free AI vision provider is momentarily busy or offline. Wait 2–3 seconds and click Analyze Frame Now to retry automatically on the next available model.',
+    };
+  }
+
+  // Never leak raw provider JSON payloads or internal user IDs to the client UI.
+  if (raw.includes('{') && (lower.includes('openrouter') || lower.includes('groq') || lower.includes('user_id'))) {
+    return {
+      status: 502,
+      message:
+        'The AI provider returned an unexpected temporary error. Please try again in a few seconds.',
+    };
+  }
+
   return {
     status: 500,
-    message: raw || 'Unable to complete the AI request.',
+    message: raw.slice(0, 260) || 'Unable to complete the AI request.',
   };
 }
 
@@ -287,14 +343,25 @@ export async function callOpenAiCompatibleText(params: {
     : Array.from(new Set([params.model, ...OPENROUTER_FREE_FALLBACK_MODELS]));
 
   let lastErr: unknown;
-  for (const model of candidateModels) {
-    try {
-      return await fetchOpenAiCompletionOnce({
-        ...params,
-        model,
-      });
-    } catch (err) {
-      lastErr = err;
+  const maxPasses = params.isVision ? 2 : 1;
+  for (let pass = 0; pass < maxPasses; pass++) {
+    for (const model of candidateModels) {
+      try {
+        return await fetchOpenAiCompletionOnce({
+          ...params,
+          model,
+        });
+      } catch (err) {
+        lastErr = err;
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        // Fatal auth/billing errors should stop retrying immediately.
+        if (msg.includes('error (401)') || msg.includes('error (402)') || msg.includes('error (403)')) {
+          throw err;
+        }
+      }
+    }
+    if (pass < maxPasses - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
     }
   }
   throw lastErr ?? new Error('OPENROUTER could not complete this request.');
