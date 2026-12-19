@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   BarChart3,
   Camera,
@@ -28,7 +29,25 @@ import {
   subscribeHudState,
   type LiveHudSnapshot,
 } from '../utils/hudSync';
+import {
+  analyzeMarketData,
+  computeMarketPlaybook,
+  type MarketCandle,
+} from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
+
+function normalizeLiveSymbol(raw: string): string {
+  const s = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (s === 'XAUUSD' || s === 'XAU/USD' || s === 'GOLD') return 'GC=F';
+  if (s === 'XAGUSD' || s === 'SILVER') return 'SI=F';
+  if (s === 'WTI' || s === 'USOIL' || s === 'OIL') return 'CL=F';
+  if (s === 'BTC' || s === 'BTCUSD') return 'BTC-USD';
+  if (s === 'ETH' || s === 'ETHUSD') return 'ETH-USD';
+  if (s === 'SOL' || s === 'SOLUSD') return 'SOL-USD';
+  if (s === 'SPX' || s === 'US500') return '^GSPC';
+  if (s === 'NDX' || s === 'NAS100') return '^NDX';
+  return s;
+}
 
 interface TradeReadResult {
   bias: string;
@@ -156,6 +175,10 @@ export function CopilotWorkspace() {
   const [copiedHudLink, setCopiedHudLink] = useState(false);
   const [pipNotice, setPipNotice] = useState<string | null>(null);
   const [pipActive, setPipActive] = useState(false);
+  const [watchIntervalSec, setWatchIntervalSec] = useState<20 | 30 | 60>(30);
+  const [liveTickerInput, setLiveTickerInput] = useState('GC=F');
+  const [isSyncingTicker, setIsSyncingTicker] = useState(false);
+  const [autoRetryNote, setAutoRetryNote] = useState<string | null>(null);
 
   const [bridgeCheckResult, setBridgeCheckResult] = useState<string | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
@@ -502,14 +525,84 @@ export function CopilotWorkspace() {
         );
 
         await incrementUsage('analysis');
+        setAutoRetryNote(null);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to analyze shared screen.');
-        setAutoWatch(false);
+        const msg = err instanceof Error ? err.message : 'Unable to analyze shared screen.';
+        setErrorMsg(msg);
+        // Keep Auto-Watch alive on temporary free-provider busy blips so it recovers automatically.
+        if (autoWatch && /busy|503|rate limit|timeout|momentarily/i.test(msg)) {
+          setAutoRetryNote(`Free vision model busy — will retry automatically in ${watchIntervalSec}s (or click Sync Live Ticker below for instant quant levels).`);
+        } else {
+          setAutoWatch(false);
+          setAutoRetryNote(null);
+        }
       } finally {
         setIsAnalyzing(false);
       }
     },
-    [focusMode, goal, incrementUsage, isAnalyzing]
+    [autoWatch, focusMode, goal, incrementUsage, isAnalyzing, watchIntervalSec]
+  );
+
+  const handleSyncLiveTickerToHud = useCallback(
+    async (symbolOverride?: string) => {
+      const displaySym = (symbolOverride ?? liveTickerInput).trim().toUpperCase();
+      if (!displaySym || isSyncingTicker) return;
+      const querySym = normalizeLiveSymbol(displaySym);
+      setErrorMsg(null);
+      setAutoRetryNote(null);
+      setIsSyncingTicker(true);
+      try {
+        const res = await authFetch(
+          `/api/market/chart?symbol=${encodeURIComponent(querySym)}&range=3mo&interval=1d`
+        );
+        const data = (await res.json()) as {
+          symbol?: string;
+          candles?: MarketCandle[];
+          error?: string;
+        };
+        if (!res.ok || !Array.isArray(data.candles) || data.candles.length < 15) {
+          throw new Error(data.error || `Could not load live candles for ${displaySym}.`);
+        }
+        const summary = analyzeMarketData(data.candles);
+        const pb = computeMarketPlaybook(summary);
+        const nowLabel = new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        const label = data.symbol || querySym;
+        const result: ScreenAnalysisResult = {
+          summary: `${label} live at $${summary.latestClose.toFixed(2)} (${summary.periodChangePct >= 0 ? '+' : ''}${summary.periodChangePct.toFixed(2)}% 3M). ${pb.bias} (${pb.confluenceScore >= 0 ? '+' : ''}${pb.confluenceScore}/100, Grade ${pb.grade}).`,
+          observations: pb.factors
+            .slice(0, 4)
+            .map((f) => `${f.name} (${f.score >= 0 ? '+' : ''}${f.score}): ${f.detail}`),
+          nextActions: pb.executionRules,
+          workflowTitle: `${label} ${pb.direction} Trade Plan (${pb.grade})`,
+          workflowSteps: pb.executionRules,
+          tradeRead: {
+            bias: pb.direction === 'Long' ? 'Bullish' : pb.direction === 'Short' ? 'Bearish' : 'Stand Aside',
+            convictionPct: pb.confidencePct,
+            setupGrade: pb.grade,
+            entryZone: `$${pb.entryLow.toFixed(2)} – $${pb.entryHigh.toFixed(2)}`,
+            invalidation: `$${pb.stopLoss.toFixed(2)}`,
+            targets: `$${pb.target1.toFixed(2)} / $${pb.target2.toFixed(2)}`,
+            ifThenPlan: pb.actionHeadline,
+            trapWarning: pb.trapWarning,
+          },
+          capturedAtLabel: `${label} · ${nowLabel}`,
+        };
+        setAnalysis(result);
+        setCheckedActions({});
+        if (symbolOverride) setLiveTickerInput(symbolOverride);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Unable to fetch live ticker data right now.'
+        );
+      } finally {
+        setIsSyncingTicker(false);
+      }
+    },
+    [isSyncingTicker, liveTickerInput]
   );
 
   const handleSelectHistoryFrame = (entry: FrameHistoryEntry) => {
@@ -644,7 +737,7 @@ export function CopilotWorkspace() {
     }
     if (isAnalyzing) return;
 
-    const maxWidth = 1280;
+    const maxWidth = 1024;
     const scale = Math.min(1, maxWidth / video.videoWidth);
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(video.videoWidth * scale);
@@ -656,7 +749,7 @@ export function CopilotWorkspace() {
     }
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
     const commaIdx = dataUrl.indexOf(',');
     const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
     if (!base64) {
@@ -671,9 +764,9 @@ export function CopilotWorkspace() {
     if (!isSharing || !autoWatch) return;
     const timer = window.setInterval(() => {
       void captureAndAnalyze();
-    }, 15000);
+    }, watchIntervalSec * 1000);
     return () => window.clearInterval(timer);
-  }, [autoWatch, captureAndAnalyze, isSharing]);
+  }, [autoWatch, captureAndAnalyze, isSharing, watchIntervalSec]);
 
   const handleTurnIntoWorkflow = async () => {
     if (!analysis) return;
@@ -904,7 +997,7 @@ export function CopilotWorkspace() {
                 const file = e.dataTransfer.files?.[0];
                 if (file) handleScreenshotFile(file);
               }}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden aspect-video flex items-center justify-center"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden aspect-video max-h-[260px] w-full flex items-center justify-center"
             >
               {isSharing ? (
                 <video
@@ -992,17 +1085,90 @@ export function CopilotWorkspace() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoWatch}
-                  disabled={!isSharing}
-                  onChange={(e) => setAutoWatch(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Auto-watch &amp; sync both screens every 15s while sharing</span>
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoWatch}
+                    disabled={!isSharing}
+                    onChange={(e) => setAutoWatch(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>Auto-watch &amp; sync both screens while sharing</span>
+                </label>
+                <select
+                  value={watchIntervalSec}
+                  onChange={(e) => setWatchIntervalSec(Number(e.target.value) as 20 | 30 | 60)}
+                  aria-label="Auto-watch interval"
+                  className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-mono text-slate-800 dark:text-slate-200"
+                >
+                  <option value={20}>Every 20s</option>
+                  <option value={30}>Every 30s (Recommended)</option>
+                  <option value={60}>Every 60s</option>
+                </select>
+              </div>
             </div>
+
+            {/* Instant Zero-Downtime Live Ticker Quant Sync */}
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-slate-950 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                    Instant Live Quant Sync (Never Waits on Vision AI)
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Type any chart ticker (XAUUSD, SPY, NVDA, BTC) to push live Entry, Stop, Targets &amp; Trap Warning to both screens in under 1 second.
+                  </p>
+                </div>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSyncLiveTickerToHud();
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={liveTickerInput}
+                  onChange={(e) => setLiveTickerInput(e.target.value.toUpperCase())}
+                  placeholder="XAUUSD, SPY, NVDA, BTC"
+                  aria-label="Live ticker symbol for HUD sync"
+                  className="w-36 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono uppercase text-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={isSyncingTicker || !liveTickerInput.trim()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {isSyncingTicker ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Activity className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{isSyncingTicker ? 'Syncing...' : 'Sync Live Levels'}</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-1 ml-auto">
+                  {['XAUUSD', 'SPY', 'QQQ', 'NVDA', 'BTC'].map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      disabled={isSyncingTicker}
+                      onClick={() => void handleSyncLiveTickerToHud(sym)}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </form>
+            </div>
+
+            {autoRetryNote && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                {autoRetryNote}
+              </p>
+            )}
 
             <div className="space-y-1.5">
               <label htmlFor="copilot-goal" className="block text-xs font-medium text-slate-600 dark:text-slate-400">

@@ -4,6 +4,7 @@ export type WorkspaceView =
   | 'images'
   | 'make'
   | 'hub'
+  | 'tools'
   | 'workflows'
   | 'trading'
   | 'research'

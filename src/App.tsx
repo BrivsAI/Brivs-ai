@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   Briefcase,
+  Calculator,
   CheckSquare,
   CreditCard,
   FileText,
@@ -39,6 +40,7 @@ import { PersonalizeModal } from './components/PersonalizeModal';
 import { PlansWorkspace } from './components/PlansWorkspace';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
+import { ToolsWorkspace } from './components/ToolsWorkspace';
 import { TradingHudView } from './components/TradingHudView';
 import { TradingWorkspace } from './components/TradingWorkspace';
 import { UpdatesFeedbackModal } from './components/UpdatesFeedbackModal';
@@ -64,6 +66,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavEntry[] }> = [
     title: 'Create & Operate',
     items: [
       { id: 'make', label: 'Make Something', icon: Hammer },
+      { id: 'tools', label: 'Money & Tools', icon: Calculator },
       { id: 'hub', label: 'Notes, Email & Ops', icon: Briefcase },
       { id: 'images', label: 'Image Studio', icon: Image },
       { id: 'workflows', label: 'Get Things Done', icon: CheckSquare },
@@ -72,7 +75,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavEntry[] }> = [
   {
     title: 'Intelligence & Markets',
     items: [
-      { id: 'trading', label: 'Trading & Markets', icon: BarChart3 },
+      { id: 'trading', label: 'Market Workspace', icon: BarChart3 },
       { id: 'research', label: 'Research Anything', icon: Globe },
       { id: 'files', label: 'Work With Files', icon: FileText },
       { id: 'copilot', label: 'Screen Copilot', icon: Monitor },
@@ -363,6 +366,7 @@ function WorkspaceShell() {
             {activeView === 'home' && <HomeLaunchpad />}
             {activeView === 'chat' && <ChatWorkspace />}
             {activeView === 'make' && <MakeWorkspace />}
+            {activeView === 'tools' && <ToolsWorkspace />}
             {activeView === 'hub' && <OpsWorkspace />}
             {activeView === 'images' && <ImagesWorkspace />}
             {activeView === 'workflows' && <WorkflowsWorkspace />}

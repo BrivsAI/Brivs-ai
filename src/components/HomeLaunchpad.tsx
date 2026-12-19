@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BarChart3,
   Briefcase,
+  Calculator,
   Check,
   CheckSquare,
   Copy,
@@ -42,6 +43,13 @@ const LAUNCH_CARDS: LaunchCard[] = [
     icon: Hammer,
   },
   {
+    id: 'tools',
+    title: 'Money & Tools',
+    description: 'Printable client invoices, profit & pricing calculator, MRR growth simulator, and high-converting sales scripts.',
+    example: 'Build invoices, price offers & forecast revenue',
+    icon: Calculator,
+  },
+  {
     id: 'hub',
     title: 'Notes, Email & Ops',
     description: 'Smart notes with 4 AI specialists, AI email studio, client proposals & CRM, and daily briefs.',
@@ -64,9 +72,9 @@ const LAUNCH_CARDS: LaunchCard[] = [
   },
   {
     id: 'trading',
-    title: 'Trading & Markets',
-    description: 'Chart overlays, chart screenshot AI, strategy backtesting, position sizing, watchlist gameplans, and paper journal.',
-    example: 'Backtest strategies, size risk, and review setups',
+    title: 'Market Workspace',
+    description: 'Interactive candlestick terminal with indicators, drawings, watchlists, AI chart analyst, backtesting, and trade journal.',
+    example: 'Chart live markets, draw levels & ask AI about price action',
     icon: BarChart3,
   },
   {
@@ -275,6 +283,57 @@ export function HomeLaunchpad() {
         </div>
       </section>
 
+      {/* Flagship Signature Capabilities */}
+      <section aria-label="Featured capabilities" className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <button
+          type="button"
+          onClick={() => setActiveView('trading')}
+          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-500/70 p-4 flex items-start gap-3.5 transition-colors"
+        >
+          <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 shrink-0">
+            <BarChart3 className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Market Workspace</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Fullscreen candlestick terminal, SMA/EMA/RSI/MACD, trendlines, watchlists &amp; live AI chart analyst.
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('copilot')}
+          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-500/70 p-4 flex items-start gap-3.5 transition-colors"
+        >
+          <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 shrink-0">
+            <Monitor className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Dual-Screen Chart HUD</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Sync live levels onto Monitor 2 or float over TradingView—even with instant live ticker data.
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('tools')}
+          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-500/70 p-4 flex items-start gap-3.5 transition-colors"
+        >
+          <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
+            <Calculator className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Money &amp; Business Tools</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Printable invoices, profit/margin calculator, MRR simulator &amp; ready-to-copy sales scripts.
+            </p>
+          </div>
+        </button>
+      </section>
+
       {/* Live Workspace Pulse Strip */}
       <section aria-label="Workspace overview metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <button
@@ -343,7 +402,7 @@ export function HomeLaunchpad() {
             Start with a workspace
           </h2>
           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            9 integrated workspaces · Press ⌘K to jump
+            10 integrated workspaces · Press ⌘K to jump
           </span>
         </div>
 

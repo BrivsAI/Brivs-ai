@@ -76,10 +76,11 @@ export const OPENROUTER_FREE_FALLBACK_MODELS = [
   'openrouter/free',
 ];
 export const OPENROUTER_FREE_VISION_MODELS = [
-  'openrouter/free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
 ];
 
 export type GeminiThinkingLevel = 'low' | 'medium' | 'high';
@@ -292,26 +293,36 @@ async function fetchOpenAiCompletionOnce(params: {
   model: string;
   messages: OpenAiMessage[];
   jsonMode?: boolean;
+  isVision?: boolean;
 }): Promise<string> {
   const url = params.provider === 'groq' ? GROQ_API_URL : OPENROUTER_API_URL;
   const body: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
-    temperature: 0.6,
-    max_tokens: 6144,
+    temperature: params.isVision ? 0.35 : 0.6,
+    max_tokens: params.isVision ? 1800 : 6144,
   };
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: buildOpenAiHeaders(params.provider, params.apiKey, params.appUrl),
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), params.isVision ? 18_000 : 45_000);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: buildOpenAiHeaders(params.provider, params.apiKey, params.appUrl),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
+    console.warn(`[AI Router] ${params.provider.toUpperCase()} ${params.model} HTTP ${response.status}`);
     throw new Error(`${params.provider.toUpperCase()} error (${response.status}): ${errText || response.statusText}`);
   }
 

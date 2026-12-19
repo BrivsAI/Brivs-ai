@@ -1001,6 +1001,143 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
     }
   });
 
+  // 5c. Market Workspace — Structured AI Chart Assistant (uses exact OHLCV & indicator data)
+  app.post('/api/ai/chart-assistant', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const {
+        symbol,
+        timeframe,
+        dateRange,
+        chartStyle,
+        actionPreset,
+        question,
+        indicators,
+        latestValues,
+        recentCandles,
+        compareTimeframes,
+        drawings,
+        history,
+      } = req.body as {
+        symbol?: string;
+        timeframe?: string;
+        dateRange?: { start?: string; end?: string; barCount?: number };
+        chartStyle?: string;
+        actionPreset?: 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key_levels' | 'custom';
+        question?: string;
+        indicators?: Record<string, unknown>;
+        latestValues?: Record<string, unknown>;
+        recentCandles?: Array<{
+          date: string;
+          open: number;
+          high: number;
+          low: number;
+          close: number;
+          volume: number;
+        }>;
+        compareTimeframes?: Array<{
+          label: string;
+          latestClose: number;
+          periodChangePct: number;
+          rsi14: number | null;
+          sma20: number | null;
+          sma50: number | null;
+          volumeRatio: number;
+          trendContext: string;
+        }>;
+        drawings?: Array<{ type: string; label?: string; price?: number; p1?: unknown; p2?: unknown }>;
+        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      };
+
+      if (!Array.isArray(recentCandles) || recentCandles.length < 3) {
+        res.status(400).json({ error: 'Load chart data first so the AI can read exact candle prices and indicators.' });
+        return;
+      }
+
+      const safeSymbol = (symbol || 'TICKER').toString().trim().toUpperCase().slice(0, 18);
+      const safeTf = (timeframe || '1D').toString().trim().slice(0, 24);
+      const safePreset = actionPreset || 'custom';
+      const trimmedCandles = recentCandles.slice(-60).map((c) => ({
+        d: c.date,
+        o: Number(Number(c.open).toFixed(4)),
+        h: Number(Number(c.high).toFixed(4)),
+        l: Number(Number(c.low).toFixed(4)),
+        c: Number(Number(c.close).toFixed(4)),
+        v: Math.round(Number(c.volume) || 0),
+      }));
+
+      const presetTaskMap: Record<string, string> = {
+        explain_move:
+          'Explain the most notable recent price move on this chart. Cite the exact candle dates, open/high/low/close levels, volume shift, and indicator response (moving averages, RSI, MACD) from the structured dataset.',
+        compare_timeframes:
+          'Compare the active timeframe against the additional timeframe summaries provided. Highlight where short-term momentum agrees or conflicts with higher-timeframe structure, and state what price close resolves the conflict.',
+        summarize_trend:
+          'Summarize the current trend regime on this chart: structure (higher highs/lows vs lower highs/lows), position relative to the active moving averages, momentum (RSI/MACD), volatility/volume quality, and what would invalidate the current regime.',
+        key_levels:
+          'Identify the 3 most important support levels and 3 most important resistance levels directly from the provided OHLCV candles, moving averages, and user drawings. Explain why each level matters (swing pivot, volume cluster, MA confluence, or range edge).',
+        custom: question?.trim().slice(0, 1200) || 'Provide a concise technical readout of this chart.',
+      };
+
+      const taskInstruction =
+        safePreset !== 'custom' && question?.trim()
+          ? `${presetTaskMap[safePreset]}\n\nAdditional user focus: ${question.trim().slice(0, 800)}`
+          : presetTaskMap[safePreset] || presetTaskMap.custom;
+
+      const priorTurns = Array.isArray(history)
+        ? history
+            .slice(-6)
+            .map((m) => `${m.role === 'user' ? 'User' : 'BRIVS'}: ${String(m.content || '').slice(0, 600)}`)
+            .join('\n')
+        : '';
+
+      const prompt = `You are BRIVS AI Market Analyst inside a live charting terminal.
+Ground EVERY number, level, date, and indicator reading strictly in the structured data below. Never invent prices or pretend to look at a screenshot. This is educational technical analysis, not financial advice or guaranteed profit claims.
+
+Active Chart Context:
+- Symbol: ${safeSymbol}
+- Timeframe: ${safeTf} (${chartStyle || 'candles'})
+- Date Range: ${dateRange?.start || trimmedCandles[0].d} to ${dateRange?.end || trimmedCandles[trimmedCandles.length - 1].d} (${dateRange?.barCount ?? trimmedCandles.length} bars displayed)
+- Enabled Indicators & Settings: ${JSON.stringify(indicators || {})}
+- Latest Computed Readings: ${JSON.stringify(latestValues || {})}
+- User Chart Drawings: ${JSON.stringify((drawings || []).slice(0, 20))}
+${Array.isArray(compareTimeframes) && compareTimeframes.length > 0 ? `- Multi-Timeframe Comparison Data:\n${JSON.stringify(compareTimeframes, null, 2)}` : ''}
+
+Recent OHLCV Candles (d=date, o=open, h=high, l=low, c=close, v=volume):
+${JSON.stringify(trimmedCandles)}
+${priorTurns ? `\nPrior Conversation:\n${priorTurns}` : ''}
+
+Task:
+${taskInstruction}
+
+Format cleanly in concise, scannable Markdown with exact prices (e.g. $592.40), bold key takeaways, and bullet points where helpful. Keep it sharp and directly actionable for a chart trader.`;
+
+      const reply = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
+            store: false,
+          });
+          return interaction.output_text || '';
+        },
+        fallbackMessages: [
+          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
+          { role: 'user', content: prompt },
+        ],
+      });
+
+      recordCompletedUsage(guard);
+      res.json({ reply });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // 6. Trading & Markets — Paper-Trade Journal AI Process Review
   app.post('/api/ai/review-trades', async (req: Request, res: Response) => {
     const config = getProviderConfig();
@@ -2235,14 +2372,16 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   });
 
 
-  // 20. Live Market OHLCV Chart Proxy (Yahoo Finance public chart API — no key required)
+  // 20. Live Market OHLCV Chart & Search Proxy (Yahoo Finance public API — no key required)
+  const symbolSearchCache = new Map<string, { ts: number; results: Array<Record<string, unknown>> }>();
+
   async function fetchYahooChartCandles(symbolRaw: string, range = '3mo', interval = '1d') {
     const cleanSymbol = symbolRaw.trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
     if (!cleanSymbol) {
       throw new Error('Enter a valid ticker symbol (e.g. SPY, NVDA, BTC-USD).');
     }
-    const allowedRanges = new Set(['5d', '1mo', '3mo', '6mo', '1y', '2y']);
-    const allowedIntervals = new Set(['15m', '1h', '1d', '1wk']);
+    const allowedRanges = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y']);
+    const allowedIntervals = new Set(['5m', '15m', '1h', '1d', '1wk', '1mo']);
     const safeRange = allowedRanges.has(range) ? range : '3mo';
     const safeInterval = allowedIntervals.has(interval) ? interval : '1d';
 
@@ -2261,6 +2400,8 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         result?: Array<{
           meta?: {
             symbol?: string;
+            shortName?: string;
+            longName?: string;
             currency?: string;
             exchangeName?: string;
             regularMarketPrice?: number;
@@ -2300,8 +2441,10 @@ Give a clear, specific, actionable answer based directly on what is visible on s
       const v = typeof q.volume?.[i] === 'number' && Number.isFinite(q.volume[i]) ? Math.max(0, q.volume[i]!) : 0;
       const d = new Date(timestamps[i] * 1000);
       const dateStr =
-        safeInterval === '15m' || safeInterval === '1h'
-          ? `${d.toISOString().slice(5, 10)} ${d.toISOString().slice(11, 16)}`
+        safeInterval === '5m' || safeInterval === '15m' || safeInterval === '1h'
+          ? `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}`
+          : safeInterval === '1mo'
+          ? d.toISOString().slice(0, 7)
           : d.toISOString().slice(0, 10);
       candles.push({
         date: dateStr,
@@ -2317,15 +2460,81 @@ Give a clear, specific, actionable answer based directly on what is visible on s
       throw new Error(`Not enough live sessions returned for ${cleanSymbol}.`);
     }
 
+    const lastClose = candles[candles.length - 1].close;
+    const prevClose =
+      typeof result.meta?.chartPreviousClose === 'number' && result.meta.chartPreviousClose > 0
+        ? result.meta.chartPreviousClose
+        : candles[0].close;
+    const computedChangePct =
+      typeof result.meta?.regularMarketChangePercent === 'number' &&
+      Number.isFinite(result.meta.regularMarketChangePercent)
+        ? result.meta.regularMarketChangePercent
+        : ((lastClose - prevClose) / prevClose) * 100;
+
     return {
       symbol: result.meta?.symbol || cleanSymbol,
+      shortName: result.meta?.shortName || result.meta?.longName || cleanSymbol,
       currency: result.meta?.currency || 'USD',
       exchangeName: result.meta?.exchangeName || '',
-      regularMarketPrice: result.meta?.regularMarketPrice ?? candles[candles.length - 1].close,
-      regularMarketChangePercent: result.meta?.regularMarketChangePercent ?? 0,
+      regularMarketPrice: result.meta?.regularMarketPrice ?? lastClose,
+      regularMarketChangePercent: Number(computedChangePct.toFixed(2)),
       candles,
     };
   }
+
+  app.get('/api/market/search', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q || '').trim();
+      if (!q) {
+        res.json({ results: [] });
+        return;
+      }
+      const cacheKey = q.toLowerCase().slice(0, 40);
+      const cached = symbolSearchCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < 60_000) {
+        res.json({ results: cached.results });
+        return;
+      }
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q.slice(0, 40))}&quotesCount=8&newsCount=0`;
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (!response.ok) {
+        res.status(502).json({ error: 'Symbol search is temporarily unavailable.' });
+        return;
+      }
+      const payload = (await response.json()) as {
+        quotes?: Array<{
+          symbol?: string;
+          shortname?: string;
+          longname?: string;
+          quoteType?: string;
+          exchDisp?: string;
+          exchange?: string;
+        }>;
+      };
+      const results = (payload.quotes || [])
+        .filter((item) => item.symbol && item.quoteType !== 'OPTION')
+        .slice(0, 8)
+        .map((item) => ({
+          symbol: String(item.symbol),
+          name: String(item.shortname || item.longname || item.symbol),
+          type: String(item.quoteType || 'EQUITY'),
+          exchange: String(item.exchDisp || item.exchange || ''),
+        }));
+      symbolSearchCache.set(cacheKey, { ts: Date.now(), results });
+      if (symbolSearchCache.size > 100) {
+        const oldestKey = symbolSearchCache.keys().next().value;
+        if (oldestKey) symbolSearchCache.delete(oldestKey);
+      }
+      res.json({ results });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Search failed.' });
+    }
+  });
 
   app.get('/api/market/chart', async (req: Request, res: Response) => {
     try {
@@ -2407,7 +2616,26 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: [
+        {
+          name: 'brivs-disable-hmr-ws-client',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.includes('vite/dist/client/client.mjs')) {
+              return code
+                .replace('await wsTransport.connect(handlers);', 'return;')
+                .replace('await wsTransport.disconnect();', 'return;')
+                .replace('wsTransport.send(data);', 'return;');
+            }
+            return null;
+          },
+        },
+      ],
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

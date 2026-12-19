@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Camera,
+  ChevronDown,
+  ChevronUp,
   Download,
   Loader2,
   Plus,
@@ -35,6 +37,7 @@ import {
   simulateMonteCarloEquity,
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
+import { MarketTerminal } from './MarketTerminal';
 
 type TradingTab =
   | 'analyzer'
@@ -635,6 +638,8 @@ export function TradingWorkspace() {
   // Tab 1: Analyzer + Live Market Lookup + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
   const [liveSymbol, setLiveSymbol] = useState('SPY');
+  const [showResearchBrief, setShowResearchBrief] = useState(false);
+  const [showScreenshotReader, setShowScreenshotReader] = useState(false);
   const [liveTimeframe, setLiveTimeframe] = useState<'5d/15m' | '1mo/1d' | '3mo/1d' | '6mo/1d' | '1y/1wk'>('3mo/1d');
   const [isFetchingLive, setIsFetchingLive] = useState(false);
   const [chartStyle, setChartStyle] = useState<'line' | 'candles'>('candles');
@@ -644,6 +649,16 @@ export function TradingWorkspace() {
   const [showRsi, setShowRsi] = useState(true);
   const [csvError, setCsvError] = useState<string | null>(null);
   const [observations, setObservations] = useState('');
+
+  const handleTerminalSummaryChange = useCallback(
+    (nextSummary: MarketAnalysisSummary | null, sym: string) => {
+      setSummary(nextSummary);
+      if (sym && sym !== 'SAMPLE') {
+        setLiveSymbol(sym);
+      }
+    },
+    []
+  );
   const [scenarioA, setScenarioA] = useState({
     title: 'Trend Continuation',
     supporting: 'Price holding above rising 20-period moving average with expanding volume.',
@@ -1328,7 +1343,7 @@ export function TradingWorkspace() {
   };
 
   const TABS: Array<{ id: TradingTab; label: string }> = [
-    { id: 'analyzer', label: 'Chart & Technicals' },
+    { id: 'analyzer', label: 'Market Terminal' },
     { id: 'playbook', label: 'AI Playbook & Signals' },
     { id: 'scanner', label: 'Live Scanner' },
     { id: 'backtest', label: 'Backtest Lab' },
@@ -1339,26 +1354,38 @@ export function TradingWorkspace() {
     { id: 'watchlist', label: 'Watchlist & Plan' },
   ];
 
-  return (
-    <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-      <div className="space-y-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Trading & Markets
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Live market quotes, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.
-          </p>
-        </div>
+  const isTerminalTab = tab === 'analyzer';
 
-        {/* 8-Tab Segmented Workspace Switch */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full">
+  return (
+    <div
+      className={
+        isTerminalTab
+          ? 'w-full min-w-0 px-2.5 sm:px-4 py-2 space-y-2'
+          : 'max-w-6xl mx-auto px-6 py-8 space-y-6'
+      }
+    >
+      <div className={isTerminalTab ? 'w-full min-w-0' : 'space-y-3'}>
+        {isTerminalTab ? (
+          <h1 className="sr-only">Market Workspace</h1>
+        ) : (
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+              Market Workspace
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Flagship interactive charting terminal, structured AI chart analyst, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.
+            </p>
+          </div>
+        )}
+
+        {/* 9-Tab Segmented Workspace Switch */}
+        <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full">
           {TABS.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tab === t.id
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -1370,9 +1397,99 @@ export function TradingWorkspace() {
         </div>
       </div>
 
-      {/* TAB 1: CHART & TECHNICALS + LIVE MARKET LOOKUP + VISION SCREENSHOT READER */}
+      {/* TAB 1: FLAGSHIP MARKET TERMINAL + COLLAPSIBLE RESEARCH BRIEF & VISION READER */}
       {tab === 'analyzer' && (
-        <div className="space-y-6">
+        <div className="space-y-3">
+          <MarketTerminal onSummaryChange={handleTerminalSummaryChange} />
+
+          {/* Compact Utility Strip below terminal hero */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4 min-w-0">
+              {summary && playbook ? (
+                <>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Signal
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        playbook.direction === 'Long'
+                          ? 'text-green-600 dark:text-green-400'
+                          : playbook.direction === 'Short'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {playbook.bias}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                    <span>
+                      Score {playbook.confluenceScore >= 0 ? '+' : ''}
+                      {playbook.confluenceScore}
+                    </span>
+                    <span>Grade {playbook.grade}</span>
+                    <span>R:R 1:{playbook.riskRewardRatio}</span>
+                  </div>
+                </>
+              ) : (
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Educational technical analysis only — not financial advice.
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {summary && playbook && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTab('playbook')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
+                  >
+                    <Target className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Open Full Playbook</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadPlaybookIntoRisk}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  >
+                    <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Size This Trade</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowResearchBrief((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <span>Scenario Brief</span>
+                {showResearchBrief ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowScreenshotReader((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Screenshot Reader</span>
+                {showScreenshotReader ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showResearchBrief && (
+            <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="space-y-1">
@@ -1788,8 +1905,11 @@ export function TradingWorkspace() {
               </div>
             </>
           )}
+            </div>
+          )}
 
           {/* Chart Screenshot Vision Reader (Works with Groq Vision / Gemini) */}
+          {showScreenshotReader && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1">
@@ -1871,6 +1991,7 @@ export function TradingWorkspace() {
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
