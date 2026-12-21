@@ -105,6 +105,15 @@ function WorkspaceShell() {
   const [updatesOpen, setUpdatesOpen] = useState(false);
 
   useEffect(() => {
+    // Lightweight warm-up ping so cold Render instances wake before the first chart request.
+    void fetch('/api/health').catch(() => {});
+    const startParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('start')?.toLowerCase()
+        : null;
+    if (startParam === 'spy') {
+      setActiveView('trading');
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -113,6 +122,7 @@ function WorkspaceShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const currentTitle =

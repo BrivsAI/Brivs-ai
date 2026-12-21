@@ -59,6 +59,9 @@ import {
 } from '../utils/tradingEngine';
 import { InteractiveMarketCanvas } from './InteractiveMarketCanvas';
 import { MarkdownContent } from './MarkdownContent';
+import { StructuredChartCard, type StructuredChartPayload } from './StructuredChartCard';
+import { UpgradePrompt } from './UpgradePrompt';
+import { getPlanConfig, nextUpgradeTier, normalizePlanKey, type PaidPlanTier } from '../../shared/plans';
 
 interface SearchResult {
   symbol: string;
@@ -79,6 +82,12 @@ interface AiMessage {
   role: 'user' | 'assistant';
   content: string;
   meta?: string;
+  structured?: StructuredChartPayload;
+  cached?: boolean;
+  fallbackReason?: string;
+  latencyMs?: number;
+  presetUsed?: AiPreset;
+  questionUsed?: string;
 }
 
 type AiPreset = 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key_levels' | 'custom';
@@ -86,11 +95,14 @@ type AiPreset = 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key
 interface MarketTerminalProps {
   onSummaryChange?: (summary: MarketAnalysisSummary | null, symbol: string) => void;
   externalSymbol?: string;
+  onSwitchTab?: (tab: 'backtest' | 'scanner') => void;
 }
 
-export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTerminalProps) {
-  const { theme, incrementUsage } = useWorkspace();
+export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }: MarketTerminalProps) {
+  const { theme, incrementUsage, plan, analysesUsed, setActiveView } = useWorkspace();
   const isDark = theme === 'dark';
+  const planKey = normalizePlanKey(plan);
+  const planCfg = getPlanConfig(planKey);
 
   const initial = useMemo(() => loadTerminalState(), []);
 
@@ -139,7 +151,9 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
   const [aiMessagesBySymbol, setAiMessagesBySymbol] = useState<Record<string, AiMessage[]>>({});
   const [aiInput, setAiInput] = useState('');
   const [isAiBusy, setIsAiBusy] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [quotaInfo, setQuotaInfo] = useState<{ used: number; limit: number; remaining: number } | null>(null);
+  const [limitPrompt, setLimitPrompt] = useState<{ title: string; detail: string; upgradeTier?: PaidPlanTier | null } | null>(null);
+  const autoStarterDoneRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
@@ -232,10 +246,35 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
     [onSummaryChange]
   );
 
-  // Initial chart load
+  // Initial chart load (supports ?start=spy 1-click starter path)
   useEffect(() => {
-    void fetchChartData(activeSymbol, timeframeId);
-    // Only on mount or external symbol switch
+    const startParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('start')?.toLowerCase()
+        : null;
+    if (startParam === 'spy') {
+      setActiveSymbol('SPY');
+      setTimeframeId('1D');
+      setAiPanelOpen(true);
+      void fetchChartData('SPY', '1D');
+    } else {
+      void fetchChartData(activeSymbol, timeframeId);
+    }
+    // Load live quota snapshot
+    void authFetch('/api/billing/me')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { analysesUsed?: number; monthlyAnalyses?: number; analysesRemaining?: number } | null) => {
+        if (d && typeof d.monthlyAnalyses === 'number') {
+          setQuotaInfo({
+            used: d.analysesUsed ?? 0,
+            limit: d.monthlyAnalyses,
+            remaining: d.analysesRemaining ?? Math.max(0, d.monthlyAnalyses - (d.analysesUsed ?? 0)),
+          });
+        }
+      })
+      .catch(() => {
+        // Fallback to local context count
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -525,10 +564,10 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
   };
 
   // Structured AI Chart Assistant
-  const runChartAi = async (preset: AiPreset, customQuestion?: string) => {
+  const runChartAi = async (preset: AiPreset, customQuestion?: string, skipCache = false) => {
     if (candles.length < 5 || isAiBusy) return;
     setAiPanelOpen(true);
-    setAiError(null);
+    setLimitPrompt(null);
     setIsAiBusy(true);
 
     const presetLabels: Record<AiPreset, string> = {
@@ -541,17 +580,18 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
 
     const userText = preset === 'custom' ? presetLabels.custom : presetLabels[preset];
     const symKey = activeSymbol.toUpperCase();
-    const userMsg: AiMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      content: userText,
-      meta: `${activeSymbol} · ${activePreset.label}`,
-    };
-
-    setAiMessagesBySymbol((prev) => ({
-      ...prev,
-      [symKey]: [...(prev[symKey] ?? []), userMsg],
-    }));
+    if (!skipCache) {
+      const userMsg: AiMessage = {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        content: userText,
+        meta: `${activeSymbol} · ${activePreset.label}`,
+      };
+      setAiMessagesBySymbol((prev) => ({
+        ...prev,
+        [symKey]: [...(prev[symKey] ?? []), userMsg],
+      }));
+    }
     if (preset === 'custom') setAiInput('');
 
     let compareTimeframes: Array<{
@@ -609,7 +649,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
     });
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 14000);
     try {
       const res = await authFetch('/api/ai/chart-assistant', {
         method: 'POST',
@@ -620,14 +660,42 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
           actionPreset: preset,
           question: customQuestion?.trim() || '',
           compareTimeframes,
-          history: activeMessages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+          skipCache,
         }),
       });
       window.clearTimeout(timeoutId);
-      const data = (await res.json()) as { reply?: string; error?: string };
-      if (!res.ok || !data.reply) {
+      const data = (await res.json()) as {
+        reply?: string;
+        structured?: StructuredChartPayload;
+        cached?: boolean;
+        latencyMs?: number;
+        fallbackUsed?: boolean;
+        fallbackReason?: string;
+        usage?: { used: number; limit: number; remaining: number };
+        code?: string;
+        upgradeTier?: PaidPlanTier | null;
+        reason?: string;
+        error?: string;
+      };
+
+      if (res.status === 402 || res.status === 429 || data.code === 'LIMIT_REACHED' || data.code === 'DAILY_CAP') {
+        setLimitPrompt({
+          title:
+            data.code === 'DAILY_CAP'
+              ? 'Daily fair-use cap reached'
+              : 'Monthly analysis limit reached',
+          detail: data.error || data.reason || planCfg.upgradeCopy,
+          upgradeTier: data.upgradeTier ?? nextUpgradeTier(planKey),
+        });
+        return;
+      }
+
+      if (!res.ok || (!data.reply && !data.structured)) {
         throw new Error(data.error || 'AI chart analyst is momentarily busy.');
       }
+
+      if (data.usage) setQuotaInfo(data.usage);
+
       setAiMessagesBySymbol((prev) => ({
         ...prev,
         [symKey]: [
@@ -635,23 +703,27 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
           {
             id: `a_${Date.now()}`,
             role: 'assistant',
-            content: data.reply!,
-            meta: `${payload.dateRange.barCount} bars analyzed · ${activePreset.label}`,
+            content: data.reply || '',
+            structured: data.structured,
+            cached: data.cached,
+            fallbackReason: data.fallbackReason,
+            latencyMs: data.latencyMs,
+            presetUsed: preset,
+            questionUsed: customQuestion,
+            meta: `${payload.dateRange.barCount} bars · ${activePreset.label}${data.cached ? ' · cached' : ''}`,
           },
         ],
       }));
-      await incrementUsage('analysis');
+      if (!data.cached && !data.fallbackUsed) {
+        await incrementUsage('analysis');
+      }
     } catch (err) {
       const isAbort =
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && /abort/i.test(err.message));
-      const msg = isAbort
-        ? 'AI response took too long — showing instant quantitative readout from your live candles.'
-        : err instanceof Error
-        ? err.message
-        : 'Unable to reach AI provider.';
-      setAiError(msg);
-      // Instant exact-data quantitative fallback so user always receives actionable insight
+      const reason = isAbort
+        ? 'AI analysis was slow, showing the quantitative readout.'
+        : 'AI service unavailable right now, showing the quantitative readout.';
       const fallback = buildLocalChartFallbackAnalysis({
         symbol: activeSymbol,
         timeframeLabel: activePreset.label,
@@ -668,7 +740,10 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
             id: `a_local_${Date.now()}`,
             role: 'assistant',
             content: fallback,
-            meta: 'Instant quantitative readout',
+            meta: 'Quantitative readout',
+            fallbackReason: reason,
+            presetUsed: preset,
+            questionUsed: customQuestion,
           },
         ],
       }));
@@ -678,10 +753,37 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
     }
   };
 
+  // Auto-run Explain this move once when entered via ?start=spy
   useEffect(() => {
-    if (aiScrollRef.current) {
-      aiScrollRef.current.scrollTop = aiScrollRef.current.scrollHeight;
+    if (autoStarterDoneRef.current || candles.length < 10 || isLoadingChart) return;
+    const startParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('start')?.toLowerCase()
+        : null;
+    if (startParam === 'spy' && activeSymbol === 'SPY') {
+      autoStarterDoneRef.current = true;
+      void runChartAi('explain_move');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candles.length, isLoadingChart, activeSymbol]);
+
+  useEffect(() => {
+    const container = aiScrollRef.current;
+    if (!container) return;
+    if (isAiBusy) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
+    const lastMsg = activeMessages[activeMessages.length - 1];
+    if (lastMsg?.role === 'assistant') {
+      const cards = container.querySelectorAll('[data-ai-message="true"]');
+      const lastCard = cards[cards.length - 1] as HTMLElement | undefined;
+      if (lastCard) {
+        container.scrollTop = Math.max(0, lastCard.offsetTop - 8);
+        return;
+      }
+    }
+    container.scrollTop = container.scrollHeight;
   }, [activeMessages, isAiBusy]);
 
   const activeBar = hoveredInfo?.bar ?? candles[candles.length - 1] ?? null;
@@ -1557,9 +1659,18 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
           <aside className="hidden lg:flex flex-col w-80 xl:w-96 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  AI Chart Analyst
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Chart Analyst
+                  </h2>
+                  {planKey !== 'Admin' && (
+                    <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {quotaInfo
+                        ? `${quotaInfo.remaining} of ${quotaInfo.limit} left`
+                        : `${Math.max(0, planCfg.monthlyAnalyses - analysesUsed)} of ${planCfg.monthlyAnalyses} left`}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {activeSymbol} · {activePreset.label} · {candles.length} bars · {visibleSummary}
                 </p>
@@ -1622,21 +1733,32 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
             </div>
 
             {/* Conversation History */}
-            <div ref={aiScrollRef} className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div ref={aiScrollRef} className="relative flex-1 overflow-y-auto p-3 space-y-3">
+              {limitPrompt && (
+                <UpgradePrompt
+                  compact
+                  title={limitPrompt.title}
+                  detail={limitPrompt.detail}
+                  upgradeTier={limitPrompt.upgradeTier}
+                  onUpgrade={() => setActiveView('plans')}
+                />
+              )}
+
               {activeMessages.length === 0 ? (
-                <div className="py-8 px-3 text-center space-y-2">
+                <div className="py-6 px-3 text-center space-y-2">
                   <Activity className="w-6 h-6 mx-auto text-blue-600 dark:text-blue-400 opacity-80" aria-hidden="true" />
                   <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                    Ask directly about {activeSymbol} ({activePreset.label})
+                    Analyze {activeSymbol} ({activePreset.label})
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Every prompt automatically sends your exact displayed OHLCV candles, indicator settings, date range, and drawings — no retyping symbols.
+                    Runs indicators server-side from your live candles and returns bias, levels, evidence, invalidation, and risks.
                   </p>
                 </div>
               ) : (
                 activeMessages.map((m) => (
                   <div
                     key={m.id}
+                    data-ai-message="true"
                     className={`rounded-xl p-3 text-xs leading-relaxed ${
                       m.role === 'user'
                         ? 'bg-blue-600 text-white ml-6'
@@ -1645,15 +1767,39 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
                   >
                     {m.meta && (
                       <p
-                        className={`text-[10px] mb-1 ${
+                        className={`text-[10px] mb-1.5 ${
                           m.role === 'user' ? 'text-blue-100' : 'text-slate-400'
                         }`}
                       >
                         {m.meta}
                       </p>
                     )}
-                    {m.role === 'assistant' ? (
-                      <MarkdownContent content={m.content} />
+                    {m.role === 'assistant' && m.structured ? (
+                      <StructuredChartCard
+                        data={m.structured}
+                        cached={m.cached}
+                        fallbackReason={m.fallbackReason}
+                        latencyMs={m.latencyMs}
+                        retryDisabled={isAiBusy}
+                        onRetry={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
+                      />
+                    ) : m.role === 'assistant' ? (
+                      <div className="space-y-2">
+                        {m.fallbackReason && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                            <span>{m.fallbackReason}</span>
+                            <button
+                              type="button"
+                              disabled={isAiBusy}
+                              onClick={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
+                              className="underline font-medium shrink-0"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
+                        <MarkdownContent content={m.content} />
+                      </div>
                     ) : (
                       <p>{m.content}</p>
                     )}
@@ -1664,15 +1810,37 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
               {isAiBusy && (
                 <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" aria-hidden="true" />
-                  <span>Analyzing exact {activeSymbol} candles...</span>
+                  <span>Computing {activeSymbol} indicators and running analysis...</span>
                 </div>
               )}
 
-              {aiError && (
-                <p className="text-[11px] text-amber-700 dark:text-amber-400 px-1">
-                  Note: {aiError} Shown above is your instant local quantitative readout.
-                </p>
-              )}
+              {/* Contextual companion tools */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                <p className="text-[10px] font-medium text-slate-400">Next steps for {activeSymbol}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('copilot')}
+                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                  >
+                    Ask Screen Copilot
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTab?.('backtest')}
+                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                  >
+                    Backtest this setup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTab?.('scanner')}
+                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                  >
+                    Scan for similar setups
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Prompt Input */}
@@ -1703,7 +1871,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
                 </button>
               </div>
               <p className="text-[10px] text-slate-400">
-                Educational technical analysis · Uses live displayed OHLCV &amp; indicators.
+                Educational, not financial advice.
               </p>
             </form>
           </aside>
@@ -1711,11 +1879,20 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
 
         {/* MOBILE/TABLET AI DRAWER */}
         {aiPanelOpen && (
-          <div className="lg:hidden absolute inset-x-0 bottom-0 max-h-[62%] z-30 flex flex-col border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
-            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                AI Chart Analyst · {activeSymbol} {activePreset.label}
-              </span>
+          <div className="lg:hidden absolute inset-x-0 bottom-0 max-h-[65%] z-30 flex flex-col border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
+            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Chart Analyst · {activeSymbol} {activePreset.label}
+                </span>
+                {planKey !== 'Admin' && (
+                  <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                    {quotaInfo
+                      ? `${quotaInfo.remaining}/${quotaInfo.limit} left`
+                      : `${Math.max(0, planCfg.monthlyAnalyses - analysesUsed)}/${planCfg.monthlyAnalyses} left`}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setAiPanelOpen(false)}
@@ -1739,13 +1916,22 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
                   type="button"
                   disabled={isAiBusy || candles.length < 5}
                   onClick={() => void runChartAi(preset)}
-                  className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+              {limitPrompt && (
+                <UpgradePrompt
+                  compact
+                  title={limitPrompt.title}
+                  detail={limitPrompt.detail}
+                  upgradeTier={limitPrompt.upgradeTier}
+                  onUpgrade={() => setActiveView('plans')}
+                />
+              )}
               {activeMessages.length === 0 ? (
                 <p className="text-slate-500">Tap an action above or ask a question about {activeSymbol}.</p>
               ) : (
@@ -1755,12 +1941,46 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
                     className={
                       m.role === 'user'
                         ? 'text-blue-600 dark:text-blue-400 font-medium'
-                        : 'text-slate-800 dark:text-slate-200'
+                        : 'rounded-xl p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
                     }
                   >
-                    {m.role === 'assistant' ? <MarkdownContent content={m.content} /> : m.content}
+                    {m.role === 'assistant' && m.structured ? (
+                      <StructuredChartCard
+                        data={m.structured}
+                        cached={m.cached}
+                        fallbackReason={m.fallbackReason}
+                        latencyMs={m.latencyMs}
+                        retryDisabled={isAiBusy}
+                        onRetry={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
+                      />
+                    ) : m.role === 'assistant' ? (
+                      <div className="space-y-1.5">
+                        {m.fallbackReason && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                            <span>{m.fallbackReason}</span>
+                            <button
+                              type="button"
+                              disabled={isAiBusy}
+                              onClick={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
+                              className="underline font-medium shrink-0"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
+                        <MarkdownContent content={m.content} />
+                      </div>
+                    ) : (
+                      m.content
+                    )}
                   </div>
                 ))
+              )}
+              {isAiBusy && (
+                <div className="flex items-center gap-2 py-1 text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" aria-hidden="true" />
+                  <span>Analyzing {activeSymbol}...</span>
+                </div>
               )}
             </div>
             <form
@@ -1769,22 +1989,26 @@ export function MarketTerminal({ onSummaryChange, externalSymbol }: MarketTermin
                 if (!aiInput.trim()) return;
                 void runChartAi('custom', aiInput);
               }}
-              className="p-2 border-t border-slate-200 dark:border-slate-800 flex gap-2"
+              className="p-2 border-t border-slate-200 dark:border-slate-800 space-y-1"
             >
-              <input
-                type="text"
-                value={aiInput}
-                onChange={(e) => setAiInput(e.target.value)}
-                placeholder={`Ask about ${activeSymbol}...`}
-                className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs"
-              />
-              <button
-                type="submit"
-                disabled={isAiBusy || !aiInput.trim()}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium"
-              >
-                Ask
-              </button>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={aiInput}
+                  onChange={(e) => setAiInput(e.target.value)}
+                  placeholder={`Ask about ${activeSymbol}...`}
+                  aria-label="Ask AI about this chart"
+                  className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={isAiBusy || !aiInput.trim()}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium disabled:opacity-50"
+                >
+                  Ask
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400">Educational, not financial advice.</p>
             </form>
           </div>
         )}

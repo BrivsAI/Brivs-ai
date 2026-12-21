@@ -1,3 +1,5 @@
+import { PLAN_CONFIG } from '../shared/plans.ts';
+
 export type EffectiveTier = 'Guest' | 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate' | 'Admin';
 export type UsageKind = 'message' | 'analysis';
 
@@ -8,13 +10,41 @@ export interface TierLimits {
 }
 
 export const TIER_LIMITS: Record<EffectiveTier, TierLimits> = {
-  Guest: { maxPerMinute: 4, monthlyMessages: 5, monthlyAnalyses: 2 },
-  Free: { maxPerMinute: 10, monthlyMessages: 12, monthlyAnalyses: 4 },
-  Standard: { maxPerMinute: 20, monthlyMessages: 250, monthlyAnalyses: 40 },
-  Starter: { maxPerMinute: 20, monthlyMessages: 250, monthlyAnalyses: 40 },
-  Pro: { maxPerMinute: 35, monthlyMessages: 1200, monthlyAnalyses: 200 },
-  Ultimate: { maxPerMinute: 60, monthlyMessages: 5000, monthlyAnalyses: 1000 },
-  Admin: { maxPerMinute: 120, monthlyMessages: 999999, monthlyAnalyses: 999999 },
+  Guest: {
+    maxPerMinute: PLAN_CONFIG.Guest.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Guest.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Guest.monthlyAnalyses,
+  },
+  Free: {
+    maxPerMinute: PLAN_CONFIG.Free.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Free.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Free.monthlyAnalyses,
+  },
+  Standard: {
+    maxPerMinute: PLAN_CONFIG.Standard.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Standard.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Standard.monthlyAnalyses,
+  },
+  Starter: {
+    maxPerMinute: PLAN_CONFIG.Standard.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Standard.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Standard.monthlyAnalyses,
+  },
+  Pro: {
+    maxPerMinute: PLAN_CONFIG.Pro.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Pro.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Pro.monthlyAnalyses,
+  },
+  Ultimate: {
+    maxPerMinute: PLAN_CONFIG.Ultimate.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Ultimate.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Ultimate.monthlyAnalyses,
+  },
+  Admin: {
+    maxPerMinute: PLAN_CONFIG.Admin.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Admin.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Admin.monthlyAnalyses,
+  },
 };
 
 export const ADMIN_EMAIL = 'azelaicacid14@gmail.com';

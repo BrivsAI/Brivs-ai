@@ -100,33 +100,6 @@ const LAUNCH_CARDS: LaunchCard[] = [
   },
 ];
 
-const QUICK_STARTER_ACTIONS: Array<{
-  label: string;
-  runType: 'chat' | 'image' | 'view';
-  value: string;
-}> = [
-  {
-    label: 'Create a minimalist brand logo',
-    runType: 'image',
-    value: 'Minimalist geometric gold and slate crest logo with crisp studio depth',
-  },
-  {
-    label: 'Open Notes, Email & Clients',
-    runType: 'view',
-    value: 'hub',
-  },
-  {
-    label: 'Plan a 14-day launch',
-    runType: 'chat',
-    value: 'Build a clear 14-day launch plan for a new digital product with outreach steps.',
-  },
-  {
-    label: 'Review a trade setup',
-    runType: 'view',
-    value: 'trading',
-  },
-];
-
 export function HomeLaunchpad() {
   const {
     setActiveView,
@@ -163,16 +136,6 @@ export function HomeLaunchpad() {
     }
   };
 
-  const handleStarterAction = (action: (typeof QUICK_STARTER_ACTIONS)[number]) => {
-    if (action.runType === 'image') {
-      launchImageWithPrompt(action.value);
-    } else if (action.runType === 'view') {
-      setActiveView(action.value as WorkspaceView);
-    } else {
-      launchChatWithPrompt(action.value);
-    }
-  };
-
   const getLiveCountLabel = (id: WorkspaceView): string | null => {
     if (id === 'chat') return `${conversations.length} saved`;
     if (id === 'workflows') return `${workflows.length} active`;
@@ -193,93 +156,94 @@ export function HomeLaunchpad() {
               'radial-gradient(circle at 88% 18%, rgba(37, 99, 235, 0.55), transparent 45%), radial-gradient(circle at 12% 85%, rgba(56, 189, 248, 0.25), transparent 40%)',
           }}
         />
-        <div className="relative z-10 space-y-6 max-w-3xl">
+        <div className="relative z-10 space-y-5 max-w-3xl">
           <div className="space-y-2.5">
-            <p className="text-xs font-medium text-blue-400 tracking-wide">
-              BRIVS AI · Command Workstation
+            <p className="text-xs font-mono font-medium text-blue-400 tracking-wide">
+              BRIVS AI · Market Workspace
             </p>
             <h1 className="text-3xl md:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
-              Your AI. Your ideas. More possibilities.
+              Live charts with grounded analysis.
             </h1>
             <p className="text-sm md:text-base text-slate-300 leading-relaxed max-w-2xl">
-              Chat, design visuals, manage clients and emails, backtest live markets, and ship projects—all inside one focused workstation.
+              View live candles in fullscreen, calculate EMA, RSI, ATR, and key levels on the server, and get concise reads tied directly to the chart data—plus backtesting, scanner, and Screen Copilot.
             </p>
           </div>
 
-          <div className="space-y-2.5">
-            <div className="inline-flex p-1 rounded-lg bg-slate-950/70 border border-white/10">
-              {(
-                [
-                  { id: 'chat', label: 'Ask AI' },
-                  { id: 'image', label: 'Create Image' },
-                  { id: 'research', label: 'Deep Research' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setHeroMode(m.id)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    heroMode === m.id
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            <form
-              onSubmit={handleQuickSubmit}
-              className="flex flex-col sm:flex-row gap-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-1.5 shadow-sm"
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.set('start', 'spy');
+                window.history.replaceState({}, '', url.toString());
+                setActiveView('trading');
+              }}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap"
             >
-              <label htmlFor="home-quick-prompt" className="sr-only">
-                Tell BRIVS AI what you want to accomplish
-              </label>
-              <input
-                id="home-quick-prompt"
-                type="text"
-                value={quickPrompt}
-                onChange={(e) => setQuickPrompt(e.target.value)}
-                placeholder={
-                  heroMode === 'image'
-                    ? 'Describe a logo, product concept, or illustration to create...'
-                    : heroMode === 'research'
-                    ? 'Enter any market, product, or technical topic to research...'
-                    : 'Ask anything, describe an image to create, or share a business goal...'
-                }
-                className="flex-1 bg-transparent px-3.5 py-2.5 text-sm md:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
-              />
+              <span>Open SPY &amp; Explain Move</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('trading')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-sm font-medium text-white transition-colors whitespace-nowrap"
+            >
+              <span>Open Market Workspace</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleQuickSubmit}
+            className="flex flex-col sm:flex-row gap-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-1.5 shadow-sm"
+          >
+            <label htmlFor="home-quick-prompt" className="sr-only">
+              Ask a quick question or research a topic
+            </label>
+            <input
+              id="home-quick-prompt"
+              type="text"
+              value={quickPrompt}
+              onChange={(e) => setQuickPrompt(e.target.value)}
+              placeholder={
+                heroMode === 'image'
+                  ? 'Describe a logo or graphic to generate...'
+                  : heroMode === 'research'
+                  ? 'Enter a ticker or topic to research...'
+                  : 'Ask about a setup, market topic, or workflow...'
+              }
+              className="flex-1 bg-transparent px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            />
+            <div className="flex items-center gap-1.5">
+              <div className="hidden sm:inline-flex p-0.5 rounded-md bg-slate-100 dark:bg-slate-900">
+                {(['chat', 'research', 'image'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setHeroMode(m)}
+                    className={`px-2 py-1 rounded text-[11px] font-medium capitalize ${
+                      heroMode === m
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
               <button
                 type="submit"
                 disabled={!quickPrompt.trim()}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                <span>
-                  {heroMode === 'image'
-                    ? 'Open in Studio'
-                    : heroMode === 'research'
-                    ? 'Run Research'
-                    : 'Ask BRIVS AI'}
-                </span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                <span>Go</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-            </form>
-          </div>
+            </div>
+          </form>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {QUICK_STARTER_ACTIONS.map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                onClick={() => handleStarterAction(action)}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
+          <p className="text-[11px] text-slate-400">
+            Educational technical analysis, not financial advice.
+          </p>
         </div>
       </section>
 

@@ -1400,7 +1400,10 @@ export function TradingWorkspace() {
       {/* TAB 1: FLAGSHIP MARKET TERMINAL + COLLAPSIBLE RESEARCH BRIEF & VISION READER */}
       {tab === 'analyzer' && (
         <div className="space-y-3">
-          <MarketTerminal onSummaryChange={handleTerminalSummaryChange} />
+          <MarketTerminal
+            onSummaryChange={handleTerminalSummaryChange}
+            onSwitchTab={(t) => setTab(t)}
+          />
 
           {/* Compact Utility Strip below terminal hero */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">

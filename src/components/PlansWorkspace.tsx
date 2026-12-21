@@ -24,6 +24,7 @@ import {
   VENMO_HANDLE,
   type PaidPlanTier,
 } from '../utils/brivsHelpers';
+import { authFetch } from '../utils/apiClient';
 
 const SAVED_VENMO_KEY = 'brivs_saved_venmo_handle_v1';
 
@@ -74,6 +75,62 @@ export function PlansWorkspace() {
   const [codeInput, setCodeInput] = useState('');
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [codeMessage, setCodeMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Email notification preferences (safe no-op when RESEND_API_KEY is unset)
+  const [emailPrefs, setEmailPrefs] = useState<{
+    dailyBriefOptIn: boolean;
+    watchlistAlertsOptIn: boolean;
+    marketingOptIn: boolean;
+    emailConfigured: boolean;
+  } | null>(null);
+  const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    void authFetch('/api/email/preferences')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          d: {
+            emailConfigured?: boolean;
+            preferences?: {
+              dailyBriefOptIn?: boolean;
+              watchlistAlertsOptIn?: boolean;
+              marketingOptIn?: boolean;
+            };
+          } | null
+        ) => {
+          if (d?.preferences) {
+            setEmailPrefs({
+              dailyBriefOptIn: Boolean(d.preferences.dailyBriefOptIn),
+              watchlistAlertsOptIn: Boolean(d.preferences.watchlistAlertsOptIn),
+              marketingOptIn: Boolean(d.preferences.marketingOptIn),
+              emailConfigured: Boolean(d.emailConfigured),
+            });
+          }
+        }
+      )
+      .catch(() => {});
+  }, [user]);
+
+  const toggleEmailPref = async (
+    field: 'dailyBriefOptIn' | 'watchlistAlertsOptIn' | 'marketingOptIn'
+  ) => {
+    if (!emailPrefs) return;
+    const nextVal = !emailPrefs[field];
+    setEmailPrefs({ ...emailPrefs, [field]: nextVal });
+    setPrefsNotice(null);
+    try {
+      const res = await authFetch('/api/email/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [field]: nextVal, unsubscribedAll: false }),
+      });
+      if (res.ok) setPrefsNotice('Preferences saved.');
+    } catch {
+      setPrefsNotice('Could not save preferences.');
+    }
+  };
 
   const pendingRequestsCount = adminPaymentRequests.filter((r) => r.status === 'pending').length;
   const activePaidCount = adminUsers.filter(
@@ -651,6 +708,51 @@ export function PlansWorkspace() {
           </p>
         )}
       </section>
+
+      {user && emailPrefs && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Email &amp; Watchlist Preferences
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Short data-backed notes only. Every non-receipt email includes one-click unsubscribe.
+              </p>
+            </div>
+            {!emailPrefs.emailConfigured && (
+              <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                Sender not configured
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            {(
+              [
+                ['dailyBriefOptIn', 'Daily watchlist snapshot'],
+                ['watchlistAlertsOptIn', 'Watchlist move alerts'],
+                ['marketingOptIn', 'Product updates'],
+              ] as const
+            ).map(([key, label]) => (
+              <label
+                key={key}
+                className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={emailPrefs[key]}
+                  onChange={() => void toggleEmailPref(key)}
+                  className="rounded border-slate-300"
+                />
+                <span className="text-slate-700 dark:text-slate-300">{label}</span>
+              </label>
+            ))}
+          </div>
+          {prefsNotice && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">{prefsNotice}</p>
+          )}
+        </section>
+      )}
 
       {/* Creator Admin Hub Redirect (Only visible to azelaicacid14@gmail.com) */}
       {isAdmin && (

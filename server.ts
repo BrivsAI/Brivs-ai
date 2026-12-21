@@ -40,6 +40,34 @@ import {
   type EffectiveTier,
   type UsageKind,
 } from './server/rateLimit.ts';
+import {
+  getPlanConfig,
+  getRequiredTierForTool,
+  isToolAllowed,
+  nextUpgradeTier,
+  normalizePlanKey,
+  type ToolId,
+} from './shared/plans.ts';
+import { AiGateway, getGatewayModels } from './server/aiGateway.ts';
+import {
+  buildCompactAnalystPrompt,
+  buildQuantFallbackAnalysis,
+  CHART_ANALYSIS_JSON_SCHEMA,
+  computeServerChartSummary,
+  findUngroundedNumbers,
+  formatStructuredAnalysisMarkdown,
+  sanitizeCandlesInput,
+  validateStructuredChartAnalysis,
+} from './server/chartAnalyst.ts';
+import {
+  buildWatchlistBriefEmail,
+  buildWelcomeEmail,
+  getEmailPreferences,
+  getResendFromAddress,
+  sendResendEmail,
+  updateEmailPreferences,
+  verifyUnsubscribeToken,
+} from './server/emailService.ts';
 import { analyzeMarketData, type MarketCandle } from './src/utils/tradingEngine.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -47,6 +75,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 const usageLimiter = new UsageLimiter();
 const analyticsTracker = new ServerAnalyticsTracker();
+const aiGateway = new AiGateway();
 
 const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practical AI assistant inside the BRIVS AI workstation.
 
@@ -66,12 +95,15 @@ interface AccessGuardContext {
   kind: UsageKind;
   endpoint: string;
   verifiedUser: VerifiedFirebaseUser | null;
+  usedMessages: number;
+  usedAnalyses: number;
 }
 
 async function authorizeAiRequest(
   req: Request,
   res: Response,
-  kind: UsageKind
+  kind: UsageKind,
+  requiredTool?: ToolId
 ): Promise<AccessGuardContext | null> {
   let verifiedUser: VerifiedFirebaseUser | null = null;
 
@@ -104,11 +136,43 @@ async function authorizeAiRequest(
   }
 
   const key = verifiedUser ? `uid:${verifiedUser.uid}` : `ip:${req.ip || 'unknown'}`;
+  const planKey = normalizePlanKey(tier);
+  const planCfg = getPlanConfig(planKey);
   const limits = TIER_LIMITS[tier];
+
+  if (requiredTool && !isToolAllowed(planKey, requiredTool)) {
+    const upgradeTier = getRequiredTierForTool(requiredTool);
+    res.status(402).json({
+      code: 'TOOL_LOCKED',
+      tool: requiredTool,
+      tier: planKey,
+      upgradeTier,
+      reason: `${requiredTool} requires ${upgradeTier} or higher.`,
+      error: `This tool is included on ${upgradeTier} ($${getPlanConfig(upgradeTier).priceUsd}/mo) and up.`,
+    });
+    return null;
+  }
 
   const burstCheck = usageLimiter.checkAndConsumeBurst(key, limits.maxPerMinute);
   if (!burstCheck.allowed) {
-    res.status(burstCheck.status).json({ error: burstCheck.error });
+    res.status(burstCheck.status).json({
+      code: 'RATE_LIMIT',
+      error: burstCheck.error,
+    });
+    return null;
+  }
+
+  const dailyCheck = aiGateway.telemetry.checkAndCountUserDailyCap(key, planKey);
+  if (!dailyCheck.allowed) {
+    const upgradeTier = nextUpgradeTier(planKey);
+    res.status(429).json({
+      code: 'DAILY_CAP',
+      current: dailyCheck.count,
+      limit: dailyCheck.cap,
+      tier: planKey,
+      upgradeTier,
+      error: `Daily fair-use cap (${dailyCheck.cap}) reached. Resets at midnight UTC.`,
+    });
     return null;
   }
 
@@ -120,11 +184,29 @@ async function authorizeAiRequest(
     persistedAnalyses,
   });
   if (!quotaCheck.allowed) {
-    res.status(quotaCheck.status).json({ error: quotaCheck.error });
+    const upgradeTier = nextUpgradeTier(planKey);
+    res.status(quotaCheck.status).json({
+      code: 'LIMIT_REACHED',
+      kind,
+      tier: planKey,
+      current: kind === 'analysis' ? persistedAnalyses : persistedMessages,
+      limit: kind === 'analysis' ? planCfg.monthlyAnalyses : planCfg.monthlyMessages,
+      upgradeTier,
+      reason: planCfg.upgradeCopy,
+      error: quotaCheck.error,
+    });
     return null;
   }
 
-  return { key, tier, kind, endpoint: req.path, verifiedUser };
+  return {
+    key,
+    tier,
+    kind,
+    endpoint: req.path,
+    verifiedUser,
+    usedMessages: persistedMessages,
+    usedAnalyses: persistedAnalyses,
+  };
 }
 
 function recordCompletedUsage(
@@ -132,6 +214,7 @@ function recordCompletedUsage(
   meta?: { endpoint?: string; provider?: 'gemini' | 'groq' | 'openrouter'; usedFallback?: boolean }
 ): void {
   usageLimiter.recordUsage(guard.key, guard.kind);
+  aiGateway.telemetry.incrementUserDailyCount(guard.key);
   analyticsTracker.recordSuccess({
     endpoint: meta?.endpoint || guard.endpoint || '/api/ai',
     tier: guard.tier,
@@ -240,18 +323,29 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const config = getProviderConfig();
+    const models = getGatewayModels();
     res.json({
       ok: true,
       service: 'BRIVS AI',
+      uptimeSec: Math.round(process.uptime()),
       providers: {
         gemini: Boolean(config.geminiKey?.trim()),
         groq: Boolean(config.groqKey?.trim()),
         openrouter: Boolean(config.openrouterKey?.trim()),
         hf: Boolean(config.hfToken?.trim()),
       },
+      models: {
+        free: models.free,
+        standard: models.standard,
+        pro: models.pro,
+        ultimate: models.ultimate,
+      },
+      circuitBreaker: aiGateway.circuit.snapshot(),
+      cache: aiGateway.cache.stats(),
       billingAlerts: {
         webhookConfigured: Boolean(process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim()),
         emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+        fromAddress: getResendFromAddress(),
       },
       capabilities: {
         imageGraphic: Boolean(
@@ -264,6 +358,158 @@ async function startServer() {
       },
     });
   });
+
+  // Current user plan, limits, and remaining monthly quota
+  app.get('/api/billing/me', async (req: Request, res: Response) => {
+    let tier: EffectiveTier = 'Guest';
+    let messagesUsed = 0;
+    let analysesUsed = 0;
+    if (req.headers.authorization) {
+      try {
+        const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+        if (verified) {
+          const ent = await fetchUserEntitlement(verified);
+          tier = resolveEffectiveTier({
+            isAuthenticated: true,
+            email: verified.email,
+            emailVerified: verified.emailVerified,
+            plan: ent?.plan,
+            subscriptionStatus: ent?.subscriptionStatus,
+            pendingRequestStatus: ent?.pendingRequestStatus,
+            pendingCreatedAtMs: ent?.pendingCreatedAtMs,
+          });
+          messagesUsed = ent?.messagesUsed ?? 0;
+          analysesUsed = ent?.analysesUsed ?? 0;
+        }
+      } catch {
+        tier = 'Guest';
+      }
+    }
+    const planKey = normalizePlanKey(tier);
+    const cfg = getPlanConfig(planKey);
+    res.json({
+      tier: planKey,
+      messagesUsed,
+      monthlyMessages: cfg.monthlyMessages,
+      analysesUsed,
+      monthlyAnalyses: cfg.monthlyAnalyses,
+      analysesRemaining: Math.max(0, cfg.monthlyAnalyses - analysesUsed),
+      dailyAiCap: cfg.dailyAiCap,
+      allowedTools: cfg.allowedTools,
+      upgradeTier: nextUpgradeTier(planKey),
+      upgradeCopy: cfg.upgradeCopy,
+    });
+  });
+
+  // Email preferences & Resend lifecycle endpoints (safe no-op when RESEND_API_KEY is unset)
+  app.get('/api/email/preferences', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+        preferences: getEmailPreferences(verified.email),
+      });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.post('/api/email/preferences', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const { dailyBriefOptIn, watchlistAlertsOptIn, marketingOptIn, unsubscribedAll } = req.body as {
+        dailyBriefOptIn?: boolean;
+        watchlistAlertsOptIn?: boolean;
+        marketingOptIn?: boolean;
+        unsubscribedAll?: boolean;
+      };
+      const updated = updateEmailPreferences(verified.email, {
+        ...(typeof dailyBriefOptIn === 'boolean' ? { dailyBriefOptIn } : {}),
+        ...(typeof watchlistAlertsOptIn === 'boolean' ? { watchlistAlertsOptIn } : {}),
+        ...(typeof marketingOptIn === 'boolean' ? { marketingOptIn } : {}),
+        ...(typeof unsubscribedAll === 'boolean' ? { unsubscribedAll } : {}),
+      });
+      res.json({ ok: true, preferences: updated });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.post('/api/email/welcome', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const prefs = getEmailPreferences(verified.email);
+      if (prefs.welcomeSent) {
+        res.json({ ok: true, sent: false, skipped: 'Already sent' });
+        return;
+      }
+      const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.slice(0, 80) : '';
+      const mail = buildWelcomeEmail(displayName, process.env.APP_URL || 'https://brivs-ai.onrender.com');
+      const result = await sendResendEmail({
+        to: verified.email,
+        subject: mail.subject,
+        text: mail.text,
+        category: 'welcome',
+        appBaseUrl: process.env.APP_URL,
+      });
+      if (result.sent) {
+        updateEmailPreferences(verified.email, { welcomeSent: true });
+      }
+      res.json({ ok: true, ...result });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.post('/api/email/send-brief', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const rows = Array.isArray(req.body?.rows)
+        ? (req.body.rows as Array<{ symbol: string; price: number | null; dayChangePct: number | null; rsi14: number | null }>).slice(0, 8)
+        : [];
+      const mail = buildWatchlistBriefEmail(rows, process.env.APP_URL || 'https://brivs-ai.onrender.com');
+      const result = await sendResendEmail({
+        to: verified.email,
+        subject: mail.subject,
+        text: mail.text,
+        category: 'brief',
+        appBaseUrl: process.env.APP_URL,
+      });
+      res.json({ ok: true, ...result });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  const handleUnsubscribe = (req: Request, res: Response) => {
+    const token = String(req.query.token || req.body?.token || '').trim();
+    const email = verifyUnsubscribeToken(token);
+    if (!email) {
+      res.status(400).send('Invalid or expired unsubscribe link.');
+      return;
+    }
+    updateEmailPreferences(email, { unsubscribedAll: true });
+    res.status(200).send('You have been unsubscribed from BRIVS AI brief and marketing emails.');
+  };
+  app.get('/api/email/unsubscribe', handleUnsubscribe);
+  app.post('/api/email/unsubscribe', handleUnsubscribe);
 
   // Verified Admin-Only Live Analytics & Provider Telemetry
   app.get('/api/admin/analytics', async (req: Request, res: Response) => {
@@ -278,9 +524,13 @@ async function startServer() {
         return;
       }
       const config = getProviderConfig();
+      const models = getGatewayModels();
       res.json({
         ok: true,
         analytics: analyticsTracker.snapshot(),
+        gateway: aiGateway.telemetry.snapshot(),
+        cache: aiGateway.cache.stats(),
+        circuitBreaker: aiGateway.circuit.snapshot(),
         providers: {
           gemini: Boolean(config.geminiKey?.trim()),
           groq: Boolean(config.groqKey?.trim()),
@@ -288,9 +538,9 @@ async function startServer() {
           hf: Boolean(config.hfToken?.trim()),
         },
         models: {
-          gemini: 'gemini-4-hydrogen (adaptive thinking)',
-          groq: GROQ_TEXT_MODEL,
-          openrouter: OPENROUTER_FREE_MODEL,
+          gemini: `${models.free} / ${models.pro} / ${models.ultimate}`,
+          groq: models.groqText,
+          openrouter: models.openrouterText,
         },
         billingAlerts: {
           webhookConfigured: Boolean(process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim()),
@@ -388,29 +638,24 @@ async function startServer() {
         }
       }
 
-      const resendKey = process.env.RESEND_API_KEY?.trim();
-      if (resendKey) {
-        try {
-          const emailRes = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${resendKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              from: 'BRIVS AI Billing <onboarding@resend.dev>',
-              to: ['azelaicacid14@gmail.com', 'brivs-ai@foundable.app'],
-              subject: `[BRIVS AI] Venmo $${safeAmount} (${plan}) from ${safeHandle} · ${safeRef}`,
-              text: `${summaryLine}\n\nRequest ID: ${safeReqId}\nApprove in Plans & Usage: ${adminUrl || 'Open BRIVS AI -> Plans & Usage'}`,
-            }),
-          });
-          if (emailRes.ok) {
-            notifiedChannels.push('email');
-          }
-        } catch {
-          // Optional email alert
-        }
+      const emailResult = await sendResendEmail({
+        to: 'azelaicacid14@gmail.com',
+        subject: `[BRIVS AI] Payment $${safeAmount} (${plan}) from ${safeHandle} · ${safeRef}`,
+        text: `${summaryLine}\n\nRequest ID: ${safeReqId}\nApprove in Plans & Usage: ${adminUrl || 'Open BRIVS AI -> Plans & Usage'}`,
+        category: 'transactional',
+        appBaseUrl: process.env.APP_URL,
+      });
+      if (emailResult.sent) {
+        notifiedChannels.push('email');
       }
+      // Also send concise receipt confirmation to buyer when Resend is configured
+      await sendResendEmail({
+        to: verifiedUser.email,
+        subject: `BRIVS AI receipt request · ${plan} ($${safeAmount})`,
+        text: `We received your ${plan} request ($${safeAmount}, ref ${safeRef}).\n${provisionalActive ? 'Your 24h access pass is active now while payment confirms.' : 'We will activate your plan once payment clears.'}`,
+        category: 'transactional',
+        appBaseUrl: process.env.APP_URL,
+      });
 
       res.json({ ok: true, notifiedChannels });
     } catch {
@@ -1001,43 +1246,28 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
     }
   });
 
-  // 5c. Market Workspace — Structured AI Chart Assistant (uses exact OHLCV & indicator data)
+  // 5c. Market Workspace — Structured AI Chart Assistant (server-computed indicators, gateway retry/circuit-breaker, caching, quant fallback)
   app.post('/api/ai/chart-assistant', async (req: Request, res: Response) => {
     const config = getProviderConfig();
     try {
-      const guard = await authorizeAiRequest(req, res, 'analysis');
+      const guard = await authorizeAiRequest(req, res, 'analysis', 'market');
       if (!guard) return;
 
       const {
         symbol,
         timeframe,
-        dateRange,
-        chartStyle,
         actionPreset,
         question,
-        indicators,
-        latestValues,
         recentCandles,
         compareTimeframes,
         drawings,
-        history,
+        skipCache,
       } = req.body as {
         symbol?: string;
         timeframe?: string;
-        dateRange?: { start?: string; end?: string; barCount?: number };
-        chartStyle?: string;
         actionPreset?: 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key_levels' | 'custom';
         question?: string;
-        indicators?: Record<string, unknown>;
-        latestValues?: Record<string, unknown>;
-        recentCandles?: Array<{
-          date: string;
-          open: number;
-          high: number;
-          low: number;
-          close: number;
-          volume: number;
-        }>;
+        recentCandles?: unknown;
         compareTimeframes?: Array<{
           label: string;
           latestClose: number;
@@ -1048,90 +1278,148 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           volumeRatio: number;
           trendContext: string;
         }>;
-        drawings?: Array<{ type: string; label?: string; price?: number; p1?: unknown; p2?: unknown }>;
-        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+        drawings?: Array<{ type: string; label?: string; price?: number }>;
+        skipCache?: boolean;
       };
 
-      if (!Array.isArray(recentCandles) || recentCandles.length < 3) {
-        res.status(400).json({ error: 'Load chart data first so the AI can read exact candle prices and indicators.' });
+      const cleanCandles = sanitizeCandlesInput(recentCandles);
+      if (cleanCandles.length < 3) {
+        res.status(400).json({ error: 'Load chart data first so the analyst can compute exact prices and indicators.' });
         return;
       }
 
       const safeSymbol = (symbol || 'TICKER').toString().trim().toUpperCase().slice(0, 18);
       const safeTf = (timeframe || '1D').toString().trim().slice(0, 24);
-      const safePreset = actionPreset || 'custom';
-      const trimmedCandles = recentCandles.slice(-60).map((c) => ({
-        d: c.date,
-        o: Number(Number(c.open).toFixed(4)),
-        h: Number(Number(c.high).toFixed(4)),
-        l: Number(Number(c.low).toFixed(4)),
-        c: Number(Number(c.close).toFixed(4)),
-        v: Math.round(Number(c.volume) || 0),
-      }));
+      const safePreset = actionPreset || 'explain_move';
+      const safeQuestion = typeof question === 'string' ? question.trim().slice(0, 500) : '';
+      const planKey = normalizePlanKey(guard.tier);
+      const planCfg = getPlanConfig(planKey);
 
-      const presetTaskMap: Record<string, string> = {
-        explain_move:
-          'Explain the most notable recent price move on this chart. Cite the exact candle dates, open/high/low/close levels, volume shift, and indicator response (moving averages, RSI, MACD) from the structured dataset.',
-        compare_timeframes:
-          'Compare the active timeframe against the additional timeframe summaries provided. Highlight where short-term momentum agrees or conflicts with higher-timeframe structure, and state what price close resolves the conflict.',
-        summarize_trend:
-          'Summarize the current trend regime on this chart: structure (higher highs/lows vs lower highs/lows), position relative to the active moving averages, momentum (RSI/MACD), volatility/volume quality, and what would invalidate the current regime.',
-        key_levels:
-          'Identify the 3 most important support levels and 3 most important resistance levels directly from the provided OHLCV candles, moving averages, and user drawings. Explain why each level matters (swing pivot, volume cluster, MA confluence, or range edge).',
-        custom: question?.trim().slice(0, 1200) || 'Provide a concise technical readout of this chart.',
-      };
+      const summary = computeServerChartSummary(cleanCandles, safeSymbol, safeTf);
+      const cacheKey = `${safeSymbol}|${safeTf}|${summary.endDate}|${summary.latestClose}|${safePreset}|${planKey}|${safeQuestion.toLowerCase()}`;
 
-      const taskInstruction =
-        safePreset !== 'custom' && question?.trim()
-          ? `${presetTaskMap[safePreset]}\n\nAdditional user focus: ${question.trim().slice(0, 800)}`
-          : presetTaskMap[safePreset] || presetTaskMap.custom;
-
-      const priorTurns = Array.isArray(history)
-        ? history
-            .slice(-6)
-            .map((m) => `${m.role === 'user' ? 'User' : 'BRIVS'}: ${String(m.content || '').slice(0, 600)}`)
-            .join('\n')
-        : '';
-
-      const prompt = `You are BRIVS AI Market Analyst inside a live charting terminal.
-Ground EVERY number, level, date, and indicator reading strictly in the structured data below. Never invent prices or pretend to look at a screenshot. This is educational technical analysis, not financial advice or guaranteed profit claims.
-
-Active Chart Context:
-- Symbol: ${safeSymbol}
-- Timeframe: ${safeTf} (${chartStyle || 'candles'})
-- Date Range: ${dateRange?.start || trimmedCandles[0].d} to ${dateRange?.end || trimmedCandles[trimmedCandles.length - 1].d} (${dateRange?.barCount ?? trimmedCandles.length} bars displayed)
-- Enabled Indicators & Settings: ${JSON.stringify(indicators || {})}
-- Latest Computed Readings: ${JSON.stringify(latestValues || {})}
-- User Chart Drawings: ${JSON.stringify((drawings || []).slice(0, 20))}
-${Array.isArray(compareTimeframes) && compareTimeframes.length > 0 ? `- Multi-Timeframe Comparison Data:\n${JSON.stringify(compareTimeframes, null, 2)}` : ''}
-
-Recent OHLCV Candles (d=date, o=open, h=high, l=low, c=close, v=volume):
-${JSON.stringify(trimmedCandles)}
-${priorTurns ? `\nPrior Conversation:\n${priorTurns}` : ''}
-
-Task:
-${taskInstruction}
-
-Format cleanly in concise, scannable Markdown with exact prices (e.g. $592.40), bold key takeaways, and bullet points where helpful. Keep it sharp and directly actionable for a chart trader.`;
-
-      const reply = await runTextWithFallback({
-        geminiRun: async (ai) => {
-          const interaction = await ai.interactions.create({
-            model: 'gemini-4-hydrogen',
-            input: prompt,
-            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
-            store: false,
+      if (!skipCache) {
+        const cached = aiGateway.cache.get<{
+          structured: ReturnType<typeof buildQuantFallbackAnalysis>;
+          reply: string;
+          provider: string;
+          model: string;
+        }>(cacheKey);
+        if (cached) {
+          aiGateway.telemetry.record({
+            at: new Date().toISOString(),
+            feature: 'chart_analyst',
+            tier: guard.tier,
+            provider: cached.provider,
+            model: cached.model,
+            latencyMs: 0,
+            estInputTokens: 0,
+            estOutputTokens: 0,
+            fallbackUsed: false,
+            cached: true,
+            ok: true,
           });
-          return interaction.output_text || '';
-        },
-        fallbackMessages: [
-          { role: 'system', content: BRIVS_SYSTEM_INSTRUCTION },
-          { role: 'user', content: prompt },
-        ],
+          res.json({
+            ...cached,
+            cached: true,
+            latencyMs: 0,
+            fallbackUsed: false,
+            usage: {
+              used: guard.usedAnalyses,
+              limit: planCfg.monthlyAnalyses,
+              remaining: Math.max(0, planCfg.monthlyAnalyses - guard.usedAnalyses),
+            },
+          });
+          return;
+        }
+      }
+
+      const prompt = buildCompactAnalystPrompt({
+        summary,
+        preset: safePreset,
+        question: safeQuestion,
+        compareTimeframes,
+        drawings,
       });
 
-      recordCompletedUsage(guard);
-      res.json({ reply });
+      const systemPrompt =
+        'You are a concise trading technical analyst inside a charting terminal. Return ONLY valid JSON matching the schema. Cite candle dates or indicator values. Match supplied numbers exactly. Zero hype, zero filler, zero disclaimers.';
+
+      try {
+        const gwResult = await aiGateway.generateText({
+          feature: 'chart_analyst',
+          tier: planKey,
+          config,
+          prompt,
+          systemInstruction: systemPrompt,
+          timeoutMs: 11_000,
+          jsonSchema: CHART_ANALYSIS_JSON_SCHEMA,
+          jsonMode: true,
+          fallbackMessages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: prompt },
+          ],
+        });
+
+        const parsed = extractJsonObject(gwResult.text);
+        const validated = validateStructuredChartAnalysis(parsed, summary);
+        if (!validated.valid) {
+          throw new Error(`Structured validation failed: ${validated.errors.join('; ')}`);
+        }
+        const ungrounded = findUngroundedNumbers(validated.data, summary);
+        if (ungrounded.length >= 3) {
+          throw new Error(`Output contained ungrounded numbers: ${ungrounded.slice(0, 5).join(', ')}`);
+        }
+
+        const reply = formatStructuredAnalysisMarkdown(validated.data);
+        const payload = {
+          structured: validated.data,
+          reply,
+          provider: gwResult.provider,
+          model: gwResult.model,
+        };
+        aiGateway.cache.set(cacheKey, payload, 15 * 60_000);
+        recordCompletedUsage(guard, {
+          endpoint: '/api/ai/chart-assistant',
+          provider: gwResult.provider,
+          usedFallback: gwResult.fallbackUsed,
+        });
+        const nextUsed = guard.usedAnalyses + 1;
+        res.json({
+          ...payload,
+          cached: false,
+          latencyMs: gwResult.latencyMs,
+          fallbackUsed: gwResult.fallbackUsed,
+          usage: {
+            used: nextUsed,
+            limit: planCfg.monthlyAnalyses,
+            remaining: Math.max(0, planCfg.monthlyAnalyses - nextUsed),
+          },
+        });
+      } catch (gwErr) {
+        const fallbackStructured = buildQuantFallbackAnalysis(
+          summary,
+          `${safeSymbol} (${safeTf}) closed at ${summary.latestClose} (${summary.barChangePct >= 0 ? '+' : ''}${summary.barChangePct}%).`
+        );
+        const reply = formatStructuredAnalysisMarkdown(fallbackStructured);
+        analyticsTracker.recordError();
+        res.json({
+          structured: fallbackStructured,
+          reply,
+          cached: false,
+          provider: 'quant_fallback',
+          model: 'server-quant',
+          latencyMs: 0,
+          fallbackUsed: true,
+          fallbackReason: 'AI analysis was slow or temporarily unavailable — showing the quantitative readout.',
+          errorDetail: gwErr instanceof Error ? gwErr.message.slice(0, 140) : undefined,
+          usage: {
+            used: guard.usedAnalyses,
+            limit: planCfg.monthlyAnalyses,
+            remaining: Math.max(0, planCfg.monthlyAnalyses - guard.usedAnalyses),
+          },
+        });
+      }
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });
@@ -1933,24 +2221,16 @@ Respond strictly with valid JSON matching this shape:
         ],
       };
 
-      const rawText = await runTextWithFallback({
-        geminiRun: async (ai) => {
-          const interaction = await ai.interactions.create({
-            model: 'gemini-4-hydrogen',
-            input: [
-              { type: 'image', mime_type: mimeType, data: imageBase64 },
-              { type: 'text', text: promptText },
-            ],
-            system_instruction: BRIVS_SYSTEM_INSTRUCTION,
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: responseSchema,
-            },
-          });
-          return interaction.output_text || '{}';
-        },
+      const gwVision = await aiGateway.generateText({
+        feature: 'screen_copilot',
+        tier: normalizePlanKey(guard.tier),
+        config,
+        prompt: promptText,
+        systemInstruction: BRIVS_SYSTEM_INSTRUCTION,
+        timeoutMs: 16_000,
+        jsonSchema: responseSchema,
+        jsonMode: true,
+        visionImage: { mimeType, base64Data: imageBase64 },
         fallbackMessages: [
           { role: 'system', content: `${BRIVS_SYSTEM_INSTRUCTION}\nReturn valid JSON only.` },
           {
@@ -1961,9 +2241,8 @@ Respond strictly with valid JSON matching this shape:
             ],
           },
         ],
-        jsonMode: true,
-        visionImage: { mimeType, base64Data: imageBase64 },
       });
+      const rawText = gwVision.text;
 
       let parsed: Record<string, unknown>;
       try {
@@ -2011,9 +2290,14 @@ Respond strictly with valid JSON matching this shape:
           trapWarning: String(tr.trapWarning || '').slice(0, 320),
         };
       }
-      recordCompletedUsage(guard);
+      recordCompletedUsage(guard, {
+        endpoint: '/api/ai/analyze-screen',
+        provider: gwVision.provider,
+        usedFallback: gwVision.fallbackUsed,
+      });
       res.json(parsed);
     } catch (err) {
+      analyticsTracker.recordError();
       const { status, message } = formatProviderError(err, config);
       res.status(status).json({ error: message });
     }

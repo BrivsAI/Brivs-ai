@@ -39,6 +39,31 @@ interface ServerAnalyticsResponse {
     topEndpoints: Array<{ endpoint: string; count: number }>;
     recentEvents: Array<{ at: string; tier: string; endpoint: string; provider: string }>;
   };
+  gateway?: {
+    avgLatencyMs: number;
+    totalLogged: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    dailySpendUsd: number;
+    dailyCeilingUsd: number;
+    ceilingTriggered: boolean;
+    recentErrors: Array<{
+      at: string;
+      feature: string;
+      provider: string;
+      model: string;
+      latencyMs: number;
+      fallbackUsed: boolean;
+      error: string;
+    }>;
+  };
+  cache?: {
+    entries: number;
+    hits: number;
+    misses: number;
+    hitRatePct: number;
+  };
+  circuitBreaker?: Record<string, { state: 'closed' | 'open'; failures: number; retryInSec: number; lastError?: string }>;
   providers: {
     gemini: boolean;
     groq: boolean;
@@ -834,6 +859,42 @@ export function AdminWorkspace() {
                   </p>
                 </div>
               </div>
+
+              {serverStats.gateway && (
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                    <p className="text-slate-500 dark:text-slate-400">Avg Latency</p>
+                    <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {serverStats.gateway.avgLatencyMs}ms
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                    <p className="text-slate-500 dark:text-slate-400">Cache Hit</p>
+                    <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {serverStats.cache ? `${serverStats.cache.hitRatePct}%` : '0%'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                    <p className="text-slate-500 dark:text-slate-400">Est. Spend</p>
+                    <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      ${serverStats.gateway.dailySpendUsd.toFixed(3)} / ${serverStats.gateway.dailyCeilingUsd}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {serverStats.gateway && serverStats.gateway.recentErrors.length > 0 && (
+                <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">Recent Gateway Errors / Fallbacks</p>
+                  <ul className="space-y-1 font-mono text-[11px] text-amber-700 dark:text-amber-300 max-h-32 overflow-y-auto">
+                    {serverStats.gateway.recentErrors.slice(0, 5).map((er, idx) => (
+                      <li key={`${er.at}-${idx}`} className="truncate">
+                        [{er.feature}] {er.provider}/{er.model}: {er.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-3">
                 <p className="font-semibold text-slate-900 dark:text-slate-100">Active Model Stack</p>
