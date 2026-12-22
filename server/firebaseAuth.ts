@@ -98,7 +98,7 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
     return certCache.certs;
   }
 
-  const res = await fetch(GOOGLE_CERTS_URL);
+  const res = await fetch(GOOGLE_CERTS_URL, { signal: AbortSignal.timeout(6000) });
   if (!res.ok) {
     throw new Error('Unable to fetch Firebase verification certificates.');
   }
@@ -196,6 +196,7 @@ export async function fetchUserEntitlement(
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
+      signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { fields?: FirestoreRestFields };
@@ -220,6 +221,7 @@ export async function fetchUserEntitlement(
       try {
         const payRes = await fetch(payUrl, {
           headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
+          signal: AbortSignal.timeout(6000),
         });
         if (payRes.ok) {
           const payData = (await payRes.json()) as { fields?: FirestorePaymentFields };
@@ -274,6 +276,7 @@ export async function incrementFirestoreUsage(
         Authorization: `Bearer ${verifiedUser.idToken}`,
         'Content-Type': 'application/json',
       },
+      signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
         writes: [
           {

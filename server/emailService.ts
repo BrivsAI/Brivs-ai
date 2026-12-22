@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { getAppBaseUrl } from './securityConfig.ts';
 
 export interface EmailPreferences {
   email: string;
@@ -10,10 +11,25 @@ export interface EmailPreferences {
   updatedAt: string;
 }
 
+interface QueuedEmailJob {
+  id: string;
+  to: string;
+  subject: string;
+  text: string;
+  category: 'transactional' | 'welcome' | 'brief' | 'marketing';
+  appBaseUrl?: string;
+  attempts: number;
+  nextAttemptAt: number;
+  lastError?: string;
+}
+
 const UNSUB_SECRET =
   process.env.EMAIL_UNSUBSCRIBE_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 const prefsStore = new Map<string, EmailPreferences>();
+const retryQueue: QueuedEmailJob[] = [];
+const MAX_QUEUE_SIZE = 100;
+const MAX_QUEUE_ATTEMPTS = 4;
 
 export function signUnsubscribeToken(email: string): string {
   const normalized = email.trim().toLowerCase();
@@ -77,8 +93,124 @@ export function updateEmailPreferences(
 }
 
 export function getResendFromAddress(): string {
-  // Always use a verified domain sender configured in RESEND_FROM_EMAIL in production.
-  return process.env.RESEND_FROM_EMAIL?.trim() || 'BRIVS AI <notifications@brivs-ai.onrender.com>';
+  // Always configure RESEND_FROM_EMAIL with a verified custom sender domain in production.
+  const configured = process.env.RESEND_FROM_EMAIL?.trim();
+  if (configured) return configured;
+  const base = getAppBaseUrl();
+  if (base) {
+    try {
+      const host = new URL(base).hostname.replace(/^www\./, '');
+      return `BRIVS AI <notifications@${host}>`;
+    } catch {
+      // Fallback below
+    }
+  }
+  return 'BRIVS AI <onboarding@resend.dev>';
+}
+
+export function getEmailQueueStats() {
+  return {
+    pending: retryQueue.length,
+    maxQueueSize: MAX_QUEUE_SIZE,
+    nextDueAt: retryQueue.length > 0 ? new Date(Math.min(...retryQueue.map((j) => j.nextAttemptAt))).toISOString() : null,
+  };
+}
+
+function enqueueRetryJob(job: Omit<QueuedEmailJob, 'id' | 'attempts' | 'nextAttemptAt'>, error: string): void {
+  if (retryQueue.length >= MAX_QUEUE_SIZE) return;
+  retryQueue.push({
+    ...job,
+    id: `em_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    attempts: 1,
+    nextAttemptAt: Date.now() + 60_000,
+    lastError: error.slice(0, 140),
+  });
+}
+
+async function transmitResendEmail(params: {
+  apiKey: string;
+  to: string;
+  subject: string;
+  text: string;
+  category: 'transactional' | 'welcome' | 'brief' | 'marketing';
+  appBaseUrl?: string;
+}): Promise<{ sent: boolean; retryable?: boolean; skipped?: string }> {
+  const base = (params.appBaseUrl || getAppBaseUrl()).replace(/\/+$/, '');
+  const unsubToken = signUnsubscribeToken(params.to);
+  const unsubUrl = base ? `${base}/api/email/unsubscribe?token=${encodeURIComponent(unsubToken)}` : '';
+
+  const textBody =
+    params.category === 'transactional' || !unsubUrl
+      ? params.text
+      : `${params.text}\n\n---\nManage or unsubscribe in one click: ${unsubUrl}`;
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: getResendFromAddress(),
+        to: [params.to],
+        subject: params.subject.slice(0, 140),
+        text: textBody,
+        ...(unsubUrl
+          ? {
+              headers: {
+                'List-Unsubscribe': `<${unsubUrl}>`,
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+              },
+            }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const retryable = res.status === 429 || res.status >= 500;
+      return { sent: false, retryable, skipped: `Resend HTTP ${res.status}: ${errText.slice(0, 120)}` };
+    }
+    return { sent: true };
+  } catch (err) {
+    return {
+      sent: false,
+      retryable: true,
+      skipped: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+}
+
+export async function processEmailRetryQueue(now = Date.now()): Promise<{ sent: number; remaining: number }> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey || retryQueue.length === 0) {
+    return { sent: 0, remaining: retryQueue.length };
+  }
+  let sentCount = 0;
+  for (let i = retryQueue.length - 1; i >= 0; i--) {
+    const job = retryQueue[i];
+    if (job.nextAttemptAt > now) continue;
+    const result = await transmitResendEmail({
+      apiKey,
+      to: job.to,
+      subject: job.subject,
+      text: job.text,
+      category: job.category,
+      appBaseUrl: job.appBaseUrl,
+    });
+    if (result.sent) {
+      retryQueue.splice(i, 1);
+      sentCount += 1;
+    } else if (!result.retryable || job.attempts >= MAX_QUEUE_ATTEMPTS) {
+      retryQueue.splice(i, 1);
+    } else {
+      job.attempts += 1;
+      job.nextAttemptAt = now + 60_000 * 2 ** (job.attempts - 1);
+      job.lastError = result.skipped?.slice(0, 140);
+    }
+  }
+  return { sent: sentCount, remaining: retryQueue.length };
 }
 
 export async function sendResendEmail(params: {
@@ -87,7 +219,7 @@ export async function sendResendEmail(params: {
   text: string;
   category: 'transactional' | 'welcome' | 'brief' | 'marketing';
   appBaseUrl?: string;
-}): Promise<{ sent: boolean; skipped?: string }> {
+}): Promise<{ sent: boolean; queued?: boolean; skipped?: string }> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) {
     return { sent: false, skipped: 'RESEND_API_KEY not configured' };
@@ -105,52 +237,36 @@ export async function sendResendEmail(params: {
     return { sent: false, skipped: 'Recipient opted out of daily brief emails' };
   }
 
-  const base = (params.appBaseUrl || process.env.APP_URL || '').replace(/\/+$/, '');
-  const unsubToken = signUnsubscribeToken(to);
-  const unsubUrl = base ? `${base}/api/email/unsubscribe?token=${encodeURIComponent(unsubToken)}` : '';
+  const result = await transmitResendEmail({
+    apiKey,
+    to,
+    subject: params.subject,
+    text: params.text,
+    category: params.category,
+    appBaseUrl: params.appBaseUrl,
+  });
 
-  const textBody =
-    params.category === 'transactional' || !unsubUrl
-      ? params.text
-      : `${params.text}\n\n---\nManage or unsubscribe in one click: ${unsubUrl}`;
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-  };
-
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        from: getResendFromAddress(),
-        to: [to],
-        subject: params.subject.slice(0, 140),
-        text: textBody,
-        ...(unsubUrl
-          ? {
-              headers: {
-                'List-Unsubscribe': `<${unsubUrl}>`,
-                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-              },
-            }
-          : {}),
-      }),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      return { sent: false, skipped: `Resend HTTP ${res.status}: ${errText.slice(0, 120)}` };
-    }
-    return { sent: true };
-  } catch (err) {
-    return { sent: false, skipped: err instanceof Error ? err.message : 'Network error' };
+  if (!result.sent && result.retryable) {
+    enqueueRetryJob(
+      {
+        to,
+        subject: params.subject,
+        text: params.text,
+        category: params.category,
+        appBaseUrl: params.appBaseUrl,
+      },
+      result.skipped || 'Transient error'
+    );
+    return { sent: false, queued: true, skipped: result.skipped };
   }
+
+  return { sent: result.sent, skipped: result.skipped };
 }
 
 export function buildWelcomeEmail(displayName: string, appUrl: string): { subject: string; text: string } {
-  const base = appUrl.replace(/\/+$/, '') || 'https://brivs-ai.onrender.com';
+  const base = (appUrl || getAppBaseUrl()).replace(/\/+$/, '');
   const name = displayName.trim() || 'there';
+  const startLine = base ? `Open SPY now: ${base}/?start=spy` : 'Open SPY inside Market Workspace to begin.';
   return {
     subject: 'Welcome to BRIVS AI — start with SPY',
     text: [
@@ -159,7 +275,43 @@ export function buildWelcomeEmail(displayName: string, appUrl: string): { subjec
       'Your BRIVS AI workspace is ready.',
       'Quickest way to test it: open SPY in Market Workspace and click "Explain this move" to get a grounded technical readout from real candles.',
       '',
-      `Open SPY now: ${base}/?start=spy`,
+      startLine,
+      '',
+      '— BRIVS AI',
+    ].join('\n'),
+  };
+}
+
+export function buildReceiptEmail(params: { plan: string; amountUsd: number; invoiceRef?: string; appUrl?: string }): {
+  subject: string;
+  text: string;
+} {
+  const base = (params.appUrl || getAppBaseUrl()).replace(/\/+$/, '');
+  return {
+    subject: `BRIVS AI receipt · ${params.plan} ($${params.amountUsd.toFixed(2)})`,
+    text: [
+      `Thank you — your ${params.plan} subscription payment of $${params.amountUsd.toFixed(2)} succeeded.`,
+      params.invoiceRef ? `Reference: ${params.invoiceRef}` : '',
+      base ? `Manage billing or cancel anytime: ${base}/?view=plans` : 'Manage billing anytime inside Plans & Usage.',
+      '',
+      '— BRIVS AI',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
+}
+
+export function buildPaymentFailedEmail(params: { plan: string; appUrl?: string }): {
+  subject: string;
+  text: string;
+} {
+  const base = (params.appUrl || getAppBaseUrl()).replace(/\/+$/, '');
+  return {
+    subject: `Action needed: BRIVS AI ${params.plan} payment failed`,
+    text: [
+      `We could not process your latest renewal payment for BRIVS AI (${params.plan}).`,
+      'Your account will remain safe; please update your payment method in the billing portal to avoid losing access.',
+      base ? `Update billing: ${base}/?view=plans` : 'Open Plans & Usage to update your payment method.',
       '',
       '— BRIVS AI',
     ].join('\n'),
@@ -170,7 +322,7 @@ export function buildWatchlistBriefEmail(
   rows: Array<{ symbol: string; price: number | null; dayChangePct: number | null; rsi14: number | null }>,
   appUrl: string
 ): { subject: string; text: string } {
-  const base = appUrl.replace(/\/+$/, '') || 'https://brivs-ai.onrender.com';
+  const base = (appUrl || getAppBaseUrl()).replace(/\/+$/, '');
   const lines = rows.slice(0, 8).map((r) => {
     const px = r.price !== null ? `$${r.price.toFixed(2)}` : 'n/a';
     const chg =
@@ -187,7 +339,7 @@ export function buildWatchlistBriefEmail(
       '',
       ...(lines.length > 0 ? lines : ['- No symbols available right now.']),
       '',
-      `Open Market Workspace: ${base}/?view=trading`,
+      base ? `Open Market Workspace: ${base}/?view=trading` : 'Open Market Workspace to inspect live candles.',
       'Educational data summary, not financial advice.',
     ].join('\n'),
   };

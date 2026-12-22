@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'crypto';
+import {
+  buildContentSecurityPolicy,
+  ConcurrencySemaphore,
+  isSafeOutboundHttpsUrl,
+  sanitizeRedirectPath,
+  SlidingWindowIpLimiter,
+} from './securityConfig.ts';
+import {
+  reconcileSubscriptions,
+  StripeBillingStore,
+  verifyStripeWebhookSignature,
+} from './stripeBilling.ts';
+import { AnalysisTrackRecord } from './analysisTrackRecord.ts';
+
+test('securityConfig blocks unsafe outbound URLs and open redirects', () => {
+  assert.equal(isSafeOutboundHttpsUrl('https://discord.com/api/webhooks/123'), true);
+  assert.equal(isSafeOutboundHttpsUrl('http://discord.com/api/webhooks/123'), false);
+  assert.equal(isSafeOutboundHttpsUrl('https://127.0.0.1/admin'), false);
+  assert.equal(isSafeOutboundHttpsUrl('https://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isSafeOutboundHttpsUrl('https://10.0.0.5/internal'), false);
+  assert.equal(isSafeOutboundHttpsUrl('https://localhost:3000/api'), false);
+
+  assert.equal(sanitizeRedirectPath('/?view=plans'), '/?view=plans');
+  assert.equal(sanitizeRedirectPath('//evil.com'), '/');
+  assert.equal(sanitizeRedirectPath('https://evil.com'), '/');
+  assert.equal(sanitizeRedirectPath('/\\evil'), '/');
+});
+
+test('securityConfig CSP includes Stripe checkout and blocks object embeds', () => {
+  const csp = buildContentSecurityPolicy(true);
+  assert.ok(csp.includes("object-src 'none'"));
+  assert.ok(csp.includes('https://checkout.stripe.com'));
+  assert.ok(!csp.includes("'unsafe-eval'"));
+});
+
+test('ConcurrencySemaphore limits concurrent work and rejects queue overflow', async () => {
+  const sem = new ConcurrencySemaphore(1, 1);
+  let releaseFirst!: () => void;
+  const first = sem.run(() => new Promise<string>((resolve) => { releaseFirst = () => resolve('first'); }));
+  const second = sem.run(async () => 'second');
+
+  await assert.rejects(() => sem.run(async () => 'third'), /busy/i);
+  releaseFirst();
+  assert.equal(await first, 'first');
+  assert.equal(await second, 'second');
+});
+
+test('SlidingWindowIpLimiter blocks bursts and resets after window', () => {
+  const limiter = new SlidingWindowIpLimiter(10);
+  const t0 = 1_000_000;
+  assert.equal(limiter.check('1.2.3.4', 2, 10_000, t0).allowed, true);
+  assert.equal(limiter.check('1.2.3.4', 2, 10_000, t0 + 100).allowed, true);
+  assert.equal(limiter.check('1.2.3.4', 2, 10_000, t0 + 200).allowed, false);
+  assert.equal(limiter.check('1.2.3.4', 2, 10_000, t0 + 11_000).allowed, true);
+});
+
+test('verifyStripeWebhookSignature validates HMAC-SHA256 and blocks replay/tampering', () => {
+  const secret = 'whsec_test_secret_12345';
+  const payload = JSON.stringify({ id: 'evt_1', type: 'checkout.session.completed' });
+  const nowSec = 1_700_000_000;
+  const sigHex = crypto
+    .createHmac('sha256', secret)
+    .update(`${nowSec}.${payload}`, 'utf8')
+    .digest('hex');
+  const header = `t=${nowSec},v1=${sigHex}`;
+
+  assert.equal(
+    verifyStripeWebhookSignature({ rawBody: payload, signatureHeader: header, webhookSecret: secret, nowSec }).valid,
+    true
+  );
+  assert.equal(
+    verifyStripeWebhookSignature({ rawBody: payload + 'x', signatureHeader: header, webhookSecret: secret, nowSec }).valid,
+    false
+  );
+  assert.equal(
+    verifyStripeWebhookSignature({ rawBody: payload, signatureHeader: header, webhookSecret: secret, nowSec: nowSec + 600 }).valid,
+    false
+  );
+});
+
+test('StripeBillingStore enforces event idempotency and reconcileSubscriptions flags mismatches', () => {
+  const store = new StripeBillingStore();
+  assert.equal(store.markEventProcessed('evt_abc'), true);
+  assert.equal(store.markEventProcessed('evt_abc'), false);
+
+  const mismatches = reconcileSubscriptions({
+    dbUsers: [
+      { uid: 'u1', email: 'a@example.com', plan: 'Free', subscriptionStatus: 'trial' },
+      { uid: 'u2', email: 'b@example.com', plan: 'Pro', subscriptionStatus: 'active' },
+      { uid: 'u3', email: 'c@example.com', plan: 'Standard', subscriptionStatus: 'active' },
+    ],
+    stripeSubs: [
+      { uid: 'u1', customerId: 'cus_1', email: 'a@example.com', status: 'active', plan: 'Standard' },
+      { uid: 'u2', customerId: 'cus_2', email: 'b@example.com', status: 'canceled', plan: 'Pro' },
+      { uid: 'u3', customerId: 'cus_3', email: 'c@example.com', status: 'active', plan: 'Standard' },
+    ],
+  });
+  assert.equal(mismatches.length, 2);
+  assert.equal(mismatches[0].reason, 'paid_missing_access');
+  assert.equal(mismatches[1].reason, 'access_without_active_subscription');
+});
+
+test('AnalysisTrackRecord logs predictions and scores hits/misses honestly', () => {
+  const tracker = new AnalysisTrackRecord(20);
+  tracker.log({
+    symbol: 'SPY',
+    timeframe: '1D',
+    analyzedAt: '2026-12-01T15:00:00Z',
+    dataAsOf: '2026-12-01',
+    entryClose: 500,
+    bias: 'bullish',
+    confidence: 'medium',
+    provider: 'gemini',
+    keyLevels: [{ type: 'support', price: 495 }],
+  });
+  tracker.log({
+    symbol: 'SPY',
+    timeframe: '1D',
+    analyzedAt: '2026-12-02T15:00:00Z',
+    dataAsOf: '2026-12-02',
+    entryClose: 500,
+    bias: 'bearish',
+    confidence: 'low',
+    provider: 'quant_fallback',
+    keyLevels: [],
+  });
+  tracker.scoreAgainstPrice('SPY', 510, 0.5);
+  const summary = tracker.summary('SPY');
+  assert.equal(summary.totalLogged, 2);
+  assert.equal(summary.hits, 1);
+  assert.equal(summary.misses, 1);
+  assert.equal(summary.hitRatePct, 50);
+});

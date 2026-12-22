@@ -13,7 +13,8 @@ export type WorkspaceView =
   | 'files'
   | 'copilot'
   | 'plans'
-  | 'admin';
+  | 'admin'
+  | 'legal';
 
 export type PlanTier = 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate';
 export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate';

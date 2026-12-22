@@ -397,6 +397,7 @@ async function streamOpenAiOnce(params: {
       max_tokens: 6144,
       stream: true,
     }),
+    signal: AbortSignal.timeout(45_000),
   });
 
   if (!response.ok) {
@@ -566,6 +567,7 @@ export async function generateFluxImageWithHf(params: {
         height: Math.min(1024, Math.max(512, Math.round(params.height / 16) * 16)),
       },
     }),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
@@ -607,6 +609,7 @@ export async function generateImageWithOpenRouter(params: {
           modalities: ['image', 'text'],
           ...(params.aspectRatio ? { image_config: { aspect_ratio: params.aspectRatio } } : {}),
         }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {

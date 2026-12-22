@@ -1,6 +1,8 @@
 name: Validate BRIVS AI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -14,6 +16,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -22,5 +28,9 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck
         run: bun run lint
+      - name: Run unit tests
+        run: bun run test
+      - name: Run chart analyst evaluation fixtures
+        run: bun run eval:chart
       - name: Build production bundle
         run: bun run build

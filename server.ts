@@ -60,14 +60,40 @@ import {
   validateStructuredChartAnalysis,
 } from './server/chartAnalyst.ts';
 import {
+  buildPaymentFailedEmail,
+  buildReceiptEmail,
   buildWatchlistBriefEmail,
   buildWelcomeEmail,
   getEmailPreferences,
+  getEmailQueueStats,
   getResendFromAddress,
+  processEmailRetryQueue,
   sendResendEmail,
   updateEmailPreferences,
   verifyUnsubscribeToken,
 } from './server/emailService.ts';
+import {
+  ConcurrencySemaphore,
+  corsAllowlistMiddleware,
+  getAppBaseUrl,
+  isSafeOutboundHttpsUrl,
+  lightweightGzipMiddleware,
+  measureEventLoopLagMs,
+  securityHeadersMiddleware,
+  SlidingWindowIpLimiter,
+} from './server/securityConfig.ts';
+import {
+  createStripeCheckoutSession,
+  createStripePortalSession,
+  fetchStripeActiveSubscriptions,
+  getStripeConfigStatus,
+  mapStripePriceToPlan,
+  reconcileSubscriptions,
+  StripeBillingStore,
+  verifyStripeWebhookSignature,
+  type StripeWebhookEvent,
+} from './server/stripeBilling.ts';
+import { AnalysisTrackRecord } from './server/analysisTrackRecord.ts';
 import { analyzeMarketData, type MarketCandle } from './src/utils/tradingEngine.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -76,6 +102,15 @@ const isProduction = process.env.NODE_ENV === 'production';
 const usageLimiter = new UsageLimiter();
 const analyticsTracker = new ServerAnalyticsTracker();
 const aiGateway = new AiGateway();
+const aiSemaphore = new ConcurrencySemaphore(6, 20);
+const marketSemaphore = new ConcurrencySemaphore(6, 18);
+const publicIpLimiter = new SlidingWindowIpLimiter(5000);
+const stripeStore = new StripeBillingStore();
+const trackRecord = new AnalysisTrackRecord(250);
+const MARKET_DATA_TIMEOUT_MS = Math.min(20_000, Math.max(2_000, Number(process.env.MARKET_DATA_TIMEOUT_MS || 8000)));
+const MARKET_FRESH_TTL_MS = 5 * 60_000;
+const MARKET_STALE_TTL_MS = 24 * 60 * 60_000;
+const marketChartCache = new Map<string, { ts: number; data: Record<string, unknown> }>();
 
 const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practical AI assistant inside the BRIVS AI workstation.
 
@@ -319,7 +354,204 @@ async function runTextWithFallback(params: {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '10mb' }));
+  app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware(isProduction));
+  app.use(corsAllowlistMiddleware());
+  app.use(lightweightGzipMiddleware());
+
+  // Versioned API alias so future mobile/web clients can target /api/v1/* cleanly
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.url.startsWith('/api/v1/')) {
+      req.url = `/api/${req.url.slice(8)}`;
+    }
+    next();
+  });
+
+  // Stripe webhook MUST receive raw bytes before express.json() for HMAC signature verification
+  app.post('/api/webhooks/stripe', express.raw({ type: 'application/json', limit: '256kb' }), async (req: Request, res: Response) => {
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+    const sigCheck = verifyStripeWebhookSignature({
+      rawBody,
+      signatureHeader: typeof req.headers['stripe-signature'] === 'string' ? req.headers['stripe-signature'] : undefined,
+      webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+    });
+    if (!sigCheck.valid) {
+      stripeStore.recordWebhookFailure(sigCheck.reason || 'Invalid signature');
+      res.status(400).json({ error: sigCheck.reason || 'Invalid webhook signature.' });
+      return;
+    }
+
+    let event: StripeWebhookEvent;
+    try {
+      event = JSON.parse(rawBody.toString('utf8')) as StripeWebhookEvent;
+    } catch {
+      stripeStore.recordWebhookFailure('Malformed JSON payload');
+      res.status(400).json({ error: 'Malformed webhook payload.' });
+      return;
+    }
+    if (!event?.id || !event?.type) {
+      res.status(400).json({ error: 'Missing event id or type.' });
+      return;
+    }
+    if (!stripeStore.markEventProcessed(event.id)) {
+      res.json({ received: true, duplicate: true });
+      return;
+    }
+
+    try {
+      const obj = event.data?.object || {};
+      const metadata = (obj.metadata as Record<string, string> | undefined) || {};
+      const uid = metadata.uid || (typeof obj.client_reference_id === 'string' ? obj.client_reference_id : '');
+      const customerId = typeof obj.customer === 'string' ? obj.customer : '';
+      const email =
+        (typeof obj.customer_email === 'string' ? obj.customer_email : '') ||
+        (typeof obj.receipt_email === 'string' ? obj.receipt_email : '');
+      const planRaw = metadata.plan;
+      const plan = planRaw === 'Standard' || planRaw === 'Pro' || planRaw === 'Ultimate' ? planRaw : undefined;
+
+      if (event.type === 'checkout.session.completed' && uid) {
+        stripeStore.upsertSubscription({
+          uid,
+          email: email || stripeStore.getSubscriptionByUid(uid)?.email || '',
+          stripeCustomerId: customerId || undefined,
+          stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : undefined,
+          plan: plan || 'Standard',
+          status: 'active',
+          updatedAt: new Date().toISOString(),
+        });
+      } else if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
+        const existing =
+          (uid ? stripeStore.getSubscriptionByUid(uid) : undefined) ||
+          (customerId ? stripeStore.getSubscriptionByCustomer(customerId) : undefined);
+        const items = obj.items as { data?: Array<{ price?: { id?: string } }> } | undefined;
+        const mappedPlan = plan || mapStripePriceToPlan(items?.data?.[0]?.price?.id) || existing?.plan || 'Free';
+        const subStatus = String(obj.status || (event.type === 'customer.subscription.deleted' ? 'canceled' : 'active'));
+        const normalizedStatus =
+          subStatus === 'active' || subStatus === 'trialing'
+            ? 'active'
+            : subStatus === 'past_due'
+            ? 'past_due'
+            : subStatus === 'unpaid'
+            ? 'unpaid'
+            : 'canceled';
+        if (existing || uid) {
+          stripeStore.upsertSubscription({
+            uid: existing?.uid || uid,
+            email: existing?.email || email,
+            stripeCustomerId: customerId || existing?.stripeCustomerId,
+            stripeSubscriptionId: typeof obj.id === 'string' ? obj.id : existing?.stripeSubscriptionId,
+            plan: event.type === 'customer.subscription.deleted' ? 'Free' : mappedPlan,
+            status: normalizedStatus,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      } else if (event.type === 'invoice.payment_succeeded') {
+        const existing = customerId ? stripeStore.getSubscriptionByCustomer(customerId) : undefined;
+        const recipient = email || existing?.email || '';
+        const amountUsd = typeof obj.amount_paid === 'number' ? obj.amount_paid / 100 : 0;
+        if (recipient) {
+          const mail = buildReceiptEmail({
+            plan: existing?.plan || plan || 'BRIVS AI',
+            amountUsd,
+            invoiceRef: typeof obj.number === 'string' ? obj.number : event.id,
+            appUrl: getAppBaseUrl(),
+          });
+          await sendResendEmail({
+            to: recipient,
+            subject: mail.subject,
+            text: mail.text,
+            category: 'transactional',
+            appBaseUrl: getAppBaseUrl(),
+          });
+        }
+      } else if (event.type === 'invoice.payment_failed') {
+        const existing = customerId ? stripeStore.getSubscriptionByCustomer(customerId) : undefined;
+        const recipient = email || existing?.email || '';
+        if (existing) {
+          stripeStore.upsertSubscription({ ...existing, status: 'past_due', updatedAt: new Date().toISOString() });
+        }
+        if (recipient) {
+          const mail = buildPaymentFailedEmail({
+            plan: existing?.plan || plan || 'BRIVS AI',
+            appUrl: getAppBaseUrl(),
+          });
+          await sendResendEmail({
+            to: recipient,
+            subject: mail.subject,
+            text: mail.text,
+            category: 'transactional',
+            appBaseUrl: getAppBaseUrl(),
+          });
+        }
+      } else if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
+        stripeStore.recordWebhookFailure(`Billing alert: ${event.type}`, event.id, event.type);
+        await sendResendEmail({
+          to: ADMIN_EMAIL,
+          subject: `[BRIVS AI Alert] ${event.type}`,
+          text: `Event ${event.id} (${event.type}) occurred for customer ${customerId || 'unknown'}. Review in your Stripe dashboard.`,
+          category: 'transactional',
+          appBaseUrl: getAppBaseUrl(),
+        });
+      }
+
+      res.json({ received: true });
+    } catch (err) {
+      stripeStore.recordWebhookFailure(err instanceof Error ? err.message : 'Handler error', event.id, event.type);
+      res.status(500).json({ error: 'Webhook processing error.' });
+    }
+  });
+
+  // Route-scoped JSON body limits (10mb only for multimodal uploads, 256kb everywhere else)
+  const largeJsonParser = express.json({ limit: '10mb' });
+  const defaultJsonParser = express.json({ limit: '256kb' });
+  const LARGE_BODY_PATHS = new Set([
+    '/api/ai/chat',
+    '/api/ai/analyze-file',
+    '/api/ai/analyze-chart-image',
+    '/api/ai/analyze-screen',
+    '/api/ai/screen-followup',
+  ]);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (LARGE_BODY_PATHS.has(req.path)) {
+      largeJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
+
+  const emailRetryTimer = setInterval(() => {
+    void processEmailRetryQueue();
+  }, 60_000);
+  emailRetryTimer.unref();
+
+  app.get('/api/health/live', (_req: Request, res: Response) => {
+    res.json({ ok: true, status: 'alive', uptimeSec: Math.round(process.uptime()) });
+  });
+
+  app.get('/api/health/ready', async (_req: Request, res: Response) => {
+    const config = getProviderConfig();
+    const hasAnyAi = Boolean(config.geminiKey?.trim() || config.groqKey?.trim() || config.openrouterKey?.trim());
+    const mem = process.memoryUsage();
+    const lagMs = await measureEventLoopLagMs();
+    const ready = lagMs < 1000;
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      status: ready ? 'ready' : 'degraded',
+      uptimeSec: Math.round(process.uptime()),
+      aiConfigured: hasAnyAi,
+      stripe: getStripeConfigStatus(),
+      emailQueue: getEmailQueueStats(),
+      runtime: {
+        rssMb: Math.round(mem.rss / 1024 / 1024),
+        heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+        eventLoopLagMs: lagMs,
+      },
+      queues: {
+        ai: aiSemaphore.stats(),
+        market: marketSemaphore.stats(),
+      },
+    });
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const config = getProviderConfig();
@@ -347,6 +579,7 @@ async function startServer() {
         emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
         fromAddress: getResendFromAddress(),
       },
+      stripe: getStripeConfigStatus(),
       capabilities: {
         imageGraphic: Boolean(
           config.geminiKey?.trim() || config.groqKey?.trim() || config.openrouterKey?.trim()
@@ -357,6 +590,61 @@ async function startServer() {
         ),
       },
     });
+  });
+
+  // Hosted Stripe Checkout & Customer Portal (safe no-op status when Stripe keys are unset)
+  app.get('/api/billing/stripe/status', (_req: Request, res: Response) => {
+    res.json(getStripeConfigStatus());
+  });
+
+  app.post('/api/billing/stripe/checkout', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Please sign in with Google to upgrade.' });
+        return;
+      }
+      const burst = usageLimiter.checkAndConsumeBurst(`stripe-checkout:${verified.uid}`, 5);
+      if (!burst.allowed) {
+        res.status(burst.status).json({ error: burst.error });
+        return;
+      }
+      const rawPlan = String(req.body?.plan || '');
+      if (rawPlan !== 'Standard' && rawPlan !== 'Pro' && rawPlan !== 'Ultimate') {
+        res.status(400).json({ error: 'Select a valid paid plan (Standard, Pro, or Ultimate).' });
+        return;
+      }
+      const baseUrl = getAppBaseUrl() || `${req.protocol}://${req.get('host')}`;
+      const session = await createStripeCheckoutSession({
+        uid: verified.uid,
+        email: verified.email,
+        plan: rawPlan,
+        baseUrl,
+      });
+      res.json({ ok: true, url: session.url, sessionId: session.sessionId });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Unable to start checkout.' });
+    }
+  });
+
+  app.post('/api/billing/stripe/portal', async (req: Request, res: Response) => {
+    try {
+      const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verified || !verified.emailVerified) {
+        res.status(401).json({ error: 'Please sign in with Google first.' });
+        return;
+      }
+      const sub = stripeStore.getSubscriptionByUid(verified.uid);
+      if (!sub?.stripeCustomerId) {
+        res.status(404).json({ error: 'No active card subscription found for this account.' });
+        return;
+      }
+      const baseUrl = getAppBaseUrl() || `${req.protocol}://${req.get('host')}`;
+      const portal = await createStripePortalSession({ customerId: sub.stripeCustomerId, baseUrl });
+      res.json({ ok: true, url: portal.url });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Unable to open billing portal.' });
+    }
   });
 
   // Current user plan, limits, and remaining monthly quota
@@ -457,13 +745,14 @@ async function startServer() {
         return;
       }
       const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.slice(0, 80) : '';
-      const mail = buildWelcomeEmail(displayName, process.env.APP_URL || 'https://brivs-ai.onrender.com');
+      const baseUrl = getAppBaseUrl();
+      const mail = buildWelcomeEmail(displayName, baseUrl);
       const result = await sendResendEmail({
         to: verified.email,
         subject: mail.subject,
         text: mail.text,
         category: 'welcome',
-        appBaseUrl: process.env.APP_URL,
+        appBaseUrl: baseUrl,
       });
       if (result.sent) {
         updateEmailPreferences(verified.email, { welcomeSent: true });
@@ -484,13 +773,14 @@ async function startServer() {
       const rows = Array.isArray(req.body?.rows)
         ? (req.body.rows as Array<{ symbol: string; price: number | null; dayChangePct: number | null; rsi14: number | null }>).slice(0, 8)
         : [];
-      const mail = buildWatchlistBriefEmail(rows, process.env.APP_URL || 'https://brivs-ai.onrender.com');
+      const baseUrl = getAppBaseUrl();
+      const mail = buildWatchlistBriefEmail(rows, baseUrl);
       const result = await sendResendEmail({
         to: verified.email,
         subject: mail.subject,
         text: mail.text,
         category: 'brief',
-        appBaseUrl: process.env.APP_URL,
+        appBaseUrl: baseUrl,
       });
       res.json({ ok: true, ...result });
     } catch {
@@ -499,6 +789,11 @@ async function startServer() {
   });
 
   const handleUnsubscribe = (req: Request, res: Response) => {
+    const ipLimit = publicIpLimiter.check(`unsub:${req.ip || 'unknown'}`, 20, 60_000);
+    if (!ipLimit.allowed) {
+      res.status(429).send('Too many requests. Please wait a minute.');
+      return;
+    }
     const token = String(req.query.token || req.body?.token || '').trim();
     const email = verifyUnsubscribeToken(token);
     if (!email) {
@@ -511,7 +806,7 @@ async function startServer() {
   app.get('/api/email/unsubscribe', handleUnsubscribe);
   app.post('/api/email/unsubscribe', handleUnsubscribe);
 
-  // Verified Admin-Only Live Analytics & Provider Telemetry
+  // Verified Admin-Only Live Analytics, Runtime Health & Stripe Telemetry
   app.get('/api/admin/analytics', async (req: Request, res: Response) => {
     try {
       const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
@@ -525,12 +820,27 @@ async function startServer() {
       }
       const config = getProviderConfig();
       const models = getGatewayModels();
+      const mem = process.memoryUsage();
+      const lagMs = await measureEventLoopLagMs();
       res.json({
         ok: true,
         analytics: analyticsTracker.snapshot(),
         gateway: aiGateway.telemetry.snapshot(),
         cache: aiGateway.cache.stats(),
         circuitBreaker: aiGateway.circuit.snapshot(),
+        runtime: {
+          rssMb: Math.round(mem.rss / 1024 / 1024),
+          heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+          eventLoopLagMs: lagMs,
+          aiQueue: aiSemaphore.stats(),
+          marketQueue: marketSemaphore.stats(),
+        },
+        emailQueue: getEmailQueueStats(),
+        stripe: {
+          ...getStripeConfigStatus(),
+          ...stripeStore.getSummary(),
+        },
+        trackRecord: trackRecord.summary(),
         providers: {
           gemini: Boolean(config.geminiKey?.trim()),
           groq: Boolean(config.groqKey?.trim()),
@@ -549,6 +859,32 @@ async function startServer() {
       });
     } catch {
       res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.get('/api/admin/reconcile', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified || verifiedUser.email?.toLowerCase() !== ADMIN_EMAIL) {
+        res.status(403).json({ error: 'Creator admin access required.' });
+        return;
+      }
+      const status = getStripeConfigStatus();
+      if (!status.configured) {
+        res.json({ ok: true, configured: false, mismatches: [], note: 'Stripe is not configured yet.' });
+        return;
+      }
+      const stripeSubs = await fetchStripeActiveSubscriptions();
+      const dbUsers = stripeStore.listAll().map((s) => ({
+        uid: s.uid,
+        email: s.email,
+        plan: s.plan,
+        subscriptionStatus: s.status,
+      }));
+      const mismatches = reconcileSubscriptions({ dbUsers, stripeSubs });
+      res.json({ ok: true, configured: true, checkedStripeCount: stripeSubs.length, mismatches });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Reconciliation failed.' });
     }
   });
 
@@ -603,17 +939,8 @@ async function startServer() {
       const rawWebhook = process.env.PAYMENT_ALERT_WEBHOOK_URL?.trim();
       if (rawWebhook) {
         try {
-          const parsedUrl = new URL(rawWebhook);
-          const hostLower = parsedUrl.hostname.toLowerCase();
-          const isBlockedHost =
-            hostLower === 'localhost' ||
-            hostLower === '127.0.0.1' ||
-            hostLower === '169.254.169.254' ||
-            hostLower.startsWith('10.') ||
-            hostLower.startsWith('192.168.') ||
-            /^172\.(1[6-9]|2\d|3[01])\./.test(hostLower);
-          if (parsedUrl.protocol === 'https:' && !isBlockedHost) {
-            const whRes = await fetch(parsedUrl.toString(), {
+          if (isSafeOutboundHttpsUrl(rawWebhook)) {
+            const whRes = await fetch(rawWebhook, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -628,6 +955,7 @@ async function startServer() {
                 referenceCode: safeRef,
                 provisionalActive: Boolean(provisionalActive),
               }),
+              signal: AbortSignal.timeout(6000),
             });
             if (whRes.ok) {
               notifiedChannels.push('webhook');
@@ -1346,20 +1674,22 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
         'You are a concise trading technical analyst inside a charting terminal. Return ONLY valid JSON matching the schema. Cite candle dates or indicator values. Match supplied numbers exactly. Zero hype, zero filler, zero disclaimers.';
 
       try {
-        const gwResult = await aiGateway.generateText({
-          feature: 'chart_analyst',
-          tier: planKey,
-          config,
-          prompt,
-          systemInstruction: systemPrompt,
-          timeoutMs: 11_000,
-          jsonSchema: CHART_ANALYSIS_JSON_SCHEMA,
-          jsonMode: true,
-          fallbackMessages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: prompt },
-          ],
-        });
+        const gwResult = await aiSemaphore.run(() =>
+          aiGateway.generateText({
+            feature: 'chart_analyst',
+            tier: planKey,
+            config,
+            prompt,
+            systemInstruction: systemPrompt,
+            timeoutMs: 11_000,
+            jsonSchema: CHART_ANALYSIS_JSON_SCHEMA,
+            jsonMode: true,
+            fallbackMessages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: prompt },
+            ],
+          })
+        );
 
         const parsed = extractJsonObject(gwResult.text);
         const validated = validateStructuredChartAnalysis(parsed, summary);
@@ -1371,12 +1701,26 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           throw new Error(`Output contained ungrounded numbers: ${ungrounded.slice(0, 5).join(', ')}`);
         }
 
+        trackRecord.log({
+          symbol: safeSymbol,
+          timeframe: safeTf,
+          analyzedAt: new Date().toISOString(),
+          dataAsOf: summary.endDate,
+          entryClose: summary.latestClose,
+          bias: validated.data.bias,
+          confidence: validated.data.confidence.level,
+          provider: gwResult.provider,
+          keyLevels: validated.data.keyLevels.map((k) => ({ type: k.type, price: k.price })),
+        });
+
         const reply = formatStructuredAnalysisMarkdown(validated.data);
         const payload = {
           structured: validated.data,
           reply,
           provider: gwResult.provider,
           model: gwResult.model,
+          dataAsOf: summary.endDate,
+          freshness: 'latest_bar',
         };
         aiGateway.cache.set(cacheKey, payload, 15 * 60_000);
         recordCompletedUsage(guard, {
@@ -1401,6 +1745,17 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           summary,
           `${safeSymbol} (${safeTf}) closed at ${summary.latestClose} (${summary.barChangePct >= 0 ? '+' : ''}${summary.barChangePct}%).`
         );
+        trackRecord.log({
+          symbol: safeSymbol,
+          timeframe: safeTf,
+          analyzedAt: new Date().toISOString(),
+          dataAsOf: summary.endDate,
+          entryClose: summary.latestClose,
+          bias: fallbackStructured.bias,
+          confidence: fallbackStructured.confidence.level,
+          provider: 'quant_fallback',
+          keyLevels: fallbackStructured.keyLevels.map((k) => ({ type: k.type, price: k.price })),
+        });
         const reply = formatStructuredAnalysisMarkdown(fallbackStructured);
         analyticsTracker.recordError();
         res.json({
@@ -1409,6 +1764,8 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           cached: false,
           provider: 'quant_fallback',
           model: 'server-quant',
+          dataAsOf: summary.endDate,
+          freshness: 'latest_bar',
           latencyMs: 0,
           fallbackUsed: true,
           fallbackReason: 'AI analysis was slow or temporarily unavailable — showing the quantitative readout.',
@@ -2668,15 +3025,68 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     const allowedIntervals = new Set(['5m', '15m', '1h', '1d', '1wk', '1mo']);
     const safeRange = allowedRanges.has(range) ? range : '3mo';
     const safeInterval = allowedIntervals.has(interval) ? interval : '1d';
+    const cacheKey = `${cleanSymbol}:${safeRange}:${safeInterval}`;
+    const cached = marketChartCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < MARKET_FRESH_TTL_MS) {
+      return cached.data as {
+        symbol: string;
+        shortName: string;
+        currency: string;
+        exchangeName: string;
+        regularMarketPrice: number;
+        regularMarketChangePercent: number;
+        candles: MarketCandle[];
+        stale?: boolean;
+        staleAsOf?: string;
+      };
+    }
 
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}?range=${safeRange}&interval=${safeInterval}`;
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
-        Accept: 'application/json',
-      },
-    });
+    let response: globalThis.Response;
+    try {
+      response = await marketSemaphore.run(() =>
+        fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(MARKET_DATA_TIMEOUT_MS),
+        })
+      );
+    } catch (fetchErr) {
+      if (cached && Date.now() - cached.ts < MARKET_STALE_TTL_MS) {
+        return {
+          ...(cached.data as {
+            symbol: string;
+            shortName: string;
+            currency: string;
+            exchangeName: string;
+            regularMarketPrice: number;
+            regularMarketChangePercent: number;
+            candles: MarketCandle[];
+          }),
+          stale: true,
+          staleAsOf: new Date(cached.ts).toISOString(),
+        };
+      }
+      throw new Error(fetchErr instanceof Error ? fetchErr.message : `Market data request timed out for ${cleanSymbol}.`);
+    }
     if (!response.ok) {
+      if (cached && Date.now() - cached.ts < MARKET_STALE_TTL_MS) {
+        return {
+          ...(cached.data as {
+            symbol: string;
+            shortName: string;
+            currency: string;
+            exchangeName: string;
+            regularMarketPrice: number;
+            regularMarketChangePercent: number;
+            candles: MarketCandle[];
+          }),
+          stale: true,
+          staleAsOf: new Date(cached.ts).toISOString(),
+        };
+      }
       throw new Error(`Could not fetch live quote for ${cleanSymbol} (${response.status}).`);
     }
     const payload = (await response.json()) as {
@@ -2755,7 +3165,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         ? result.meta.regularMarketChangePercent
         : ((lastClose - prevClose) / prevClose) * 100;
 
-    return {
+    const chartResult = {
       symbol: result.meta?.symbol || cleanSymbol,
       shortName: result.meta?.shortName || result.meta?.longName || cleanSymbol,
       currency: result.meta?.currency || 'USD',
@@ -2763,10 +3173,29 @@ Give a clear, specific, actionable answer based directly on what is visible on s
       regularMarketPrice: result.meta?.regularMarketPrice ?? lastClose,
       regularMarketChangePercent: Number(computedChangePct.toFixed(2)),
       candles,
+      dataAsOf: candles[candles.length - 1]?.date || new Date().toISOString().slice(0, 10),
     };
+    marketChartCache.set(cacheKey, { ts: Date.now(), data: chartResult });
+    if (marketChartCache.size > 300) {
+      const oldest = marketChartCache.keys().next().value;
+      if (oldest) marketChartCache.delete(oldest);
+    }
+    trackRecord.scoreAgainstPrice(chartResult.symbol, chartResult.regularMarketPrice);
+    return chartResult;
   }
 
+  app.get('/api/market/track-record', (req: Request, res: Response) => {
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;
+    res.json({ ok: true, ...trackRecord.summary(symbol) });
+  });
+
   app.get('/api/market/search', async (req: Request, res: Response) => {
+    const ipCheck = publicIpLimiter.check(`market-search:${req.ip || 'unknown'}`, 45, 60_000);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
+      res.status(429).json({ error: 'Search rate limit reached. Please wait a few seconds.' });
+      return;
+    }
     try {
       const q = String(req.query.q || '').trim();
       if (!q) {
@@ -2780,12 +3209,15 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         return;
       }
       const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q.slice(0, 40))}&quotesCount=8&newsCount=0`;
-      const response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
-          Accept: 'application/json',
-        },
-      });
+      const response = await marketSemaphore.run(() =>
+        fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; BRIVS-Market-Client/1.0)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6000),
+        })
+      );
       if (!response.ok) {
         res.status(502).json({ error: 'Symbol search is temporarily unavailable.' });
         return;
@@ -2821,6 +3253,12 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   });
 
   app.get('/api/market/chart', async (req: Request, res: Response) => {
+    const ipCheck = publicIpLimiter.check(`market-chart:${req.ip || 'unknown'}`, 60, 60_000);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
+      res.status(429).json({ error: 'Chart rate limit reached. Please wait a few seconds.' });
+      return;
+    }
     try {
       const symbol = String(req.query.symbol || 'SPY');
       const range = String(req.query.range || '3mo');
@@ -2833,6 +3271,12 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   });
 
   app.get('/api/market/scanner', async (req: Request, res: Response) => {
+    const ipCheck = publicIpLimiter.check(`market-scan:${req.ip || 'unknown'}`, 20, 60_000);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
+      res.status(429).json({ error: 'Scanner rate limit reached. Please wait a few seconds.' });
+      return;
+    }
     try {
       const rawSymbols = String(req.query.symbols || 'SPY,QQQ,NVDA,AAPL,TSLA,BTC-USD');
       const symbols = rawSymbols
@@ -2925,10 +3369,23 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1y',
+        immutable: true,
+        setHeaders(res, filePath) {
+          const baseName = path.basename(filePath);
+          if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexPath);
       } else {
         res.status(404).send('Build output not found.');
@@ -2948,6 +3405,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   const gracefulShutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(emailRetryTimer);
     console.log(`[BRIVS AI] Received ${signal}. Closing server gracefully...`);
     server.close(() => {
       console.log('[BRIVS AI] Server closed cleanly.');

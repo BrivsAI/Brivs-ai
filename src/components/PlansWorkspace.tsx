@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Copy,
+  CreditCard,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -84,6 +85,56 @@ export function PlansWorkspace() {
     emailConfigured: boolean;
   } | null>(null);
   const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
+  const [stripeStatus, setStripeStatus] = useState<{ configured: boolean; mode: string } | null>(null);
+  const [stripeBusyPlan, setStripeBusyPlan] = useState<string | null>(null);
+  const [stripeError, setStripeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/billing/stripe/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { configured?: boolean; mode?: string } | null) => {
+        if (d) setStripeStatus({ configured: Boolean(d.configured), mode: String(d.mode || 'unconfigured') });
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleStripeCheckout = async (tier: PaidPlanTier) => {
+    setStripeError(null);
+    if (!user) {
+      await signIn();
+      return;
+    }
+    setStripeBusyPlan(tier);
+    try {
+      const res = await authFetch('/api/billing/stripe/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: tier }),
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) throw new Error(data.error || 'Could not start card checkout.');
+      window.location.assign(data.url);
+    } catch (err) {
+      setStripeError(err instanceof Error ? err.message : 'Unable to start card checkout.');
+    } finally {
+      setStripeBusyPlan(null);
+    }
+  };
+
+  const handleStripePortal = async () => {
+    setStripeError(null);
+    setStripeBusyPlan('portal');
+    try {
+      const res = await authFetch('/api/billing/stripe/portal', { method: 'POST' });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) throw new Error(data.error || 'Could not open billing portal.');
+      window.location.assign(data.url);
+    } catch (err) {
+      setStripeError(err instanceof Error ? err.message : 'Unable to open billing portal.');
+    } finally {
+      setStripeBusyPlan(null);
+    }
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -418,26 +469,57 @@ export function PlansWorkspace() {
                 </ul>
               </div>
 
-              <button
-                type="button"
-                disabled={isCurrent || isProvisionalCurrent}
-                onClick={() => openVenmoCheckout(item.tier as PaidPlanTier)}
-                className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                  isCurrent || isProvisionalCurrent
-                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default'
-                    : 'bg-blue-600 text-white hover:bg-blue-700'
-                }`}
-              >
-                {isCurrent
-                  ? 'Active Plan'
-                  : isProvisionalCurrent
-                  ? '24h Instant Pass Active'
-                  : `Pay ${item.priceLabel} via Venmo`}
-              </button>
+              <div className="space-y-2">
+                {stripeStatus?.configured && !isCurrent && !isProvisionalCurrent && (
+                  <button
+                    type="button"
+                    disabled={stripeBusyPlan !== null}
+                    onClick={() => void handleStripeCheckout(item.tier as PaidPlanTier)}
+                    className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 transition-opacity inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <CreditCard className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {stripeBusyPlan === item.tier ? 'Redirecting…' : `Pay ${item.priceLabel}/mo with Card`}
+                    </span>
+                  </button>
+                )}
+                {stripeStatus?.configured && isCurrent && (
+                  <button
+                    type="button"
+                    disabled={stripeBusyPlan !== null}
+                    onClick={() => void handleStripePortal()}
+                    className="w-full py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {stripeBusyPlan === 'portal' ? 'Opening portal…' : 'Manage Billing / Cancel'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isCurrent || isProvisionalCurrent}
+                  onClick={() => openVenmoCheckout(item.tier as PaidPlanTier)}
+                  className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                    isCurrent || isProvisionalCurrent
+                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default'
+                      : 'bg-blue-600 text-white hover:bg-blue-700'
+                  }`}
+                >
+                  {isCurrent
+                    ? 'Active Plan'
+                    : isProvisionalCurrent
+                    ? '24h Instant Pass Active'
+                    : `Pay ${item.priceLabel} via Venmo`}
+                </button>
+              </div>
             </div>
           );
         })}
       </div>
+
+      {stripeError && (
+        <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+          {stripeError}
+        </p>
+      )}
 
       {/* Venmo @Brivs44 Express Checkout Panel */}
       {selectedCheckoutDef && (

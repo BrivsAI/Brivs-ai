@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   BarChart3,
   Briefcase,
@@ -23,30 +23,40 @@ import {
   X,
 } from 'lucide-react';
 import { AdminToolbar } from './components/AdminToolbar';
-import { AdminWorkspace } from './components/AdminWorkspace';
 import { BrivsLogo } from './components/BrivsLogo';
-import { ChatWorkspace } from './components/ChatWorkspace';
 import { CommandPalette } from './components/CommandPalette';
-import { CopilotWorkspace } from './components/CopilotWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { FilesWorkspace } from './components/FilesWorkspace';
 import { FocusQuickCapture } from './components/FocusQuickCapture';
 import { HomeLaunchpad } from './components/HomeLaunchpad';
-import { ImagesWorkspace } from './components/ImagesWorkspace';
-import { MakeWorkspace } from './components/MakeWorkspace';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { OpsWorkspace } from './components/OpsWorkspace';
 import { PersonalizeModal } from './components/PersonalizeModal';
-import { PlansWorkspace } from './components/PlansWorkspace';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { ResearchWorkspace } from './components/ResearchWorkspace';
-import { ToolsWorkspace } from './components/ToolsWorkspace';
-import { TradingHudView } from './components/TradingHudView';
-import { TradingWorkspace } from './components/TradingWorkspace';
 import { UpdatesFeedbackModal } from './components/UpdatesFeedbackModal';
-import { WorkflowsWorkspace } from './components/WorkflowsWorkspace';
 import { useWorkspace, WorkspaceProvider } from './context/WorkspaceContext';
 import type { WorkspaceView } from './utils/brivsHelpers';
+
+const AdminWorkspace = lazy(() => import('./components/AdminWorkspace').then((m) => ({ default: m.AdminWorkspace })));
+const ChatWorkspace = lazy(() => import('./components/ChatWorkspace').then((m) => ({ default: m.ChatWorkspace })));
+const CopilotWorkspace = lazy(() => import('./components/CopilotWorkspace').then((m) => ({ default: m.CopilotWorkspace })));
+const FilesWorkspace = lazy(() => import('./components/FilesWorkspace').then((m) => ({ default: m.FilesWorkspace })));
+const ImagesWorkspace = lazy(() => import('./components/ImagesWorkspace').then((m) => ({ default: m.ImagesWorkspace })));
+const LegalWorkspace = lazy(() => import('./components/LegalWorkspace').then((m) => ({ default: m.LegalWorkspace })));
+const MakeWorkspace = lazy(() => import('./components/MakeWorkspace').then((m) => ({ default: m.MakeWorkspace })));
+const OpsWorkspace = lazy(() => import('./components/OpsWorkspace').then((m) => ({ default: m.OpsWorkspace })));
+const PlansWorkspace = lazy(() => import('./components/PlansWorkspace').then((m) => ({ default: m.PlansWorkspace })));
+const ResearchWorkspace = lazy(() => import('./components/ResearchWorkspace').then((m) => ({ default: m.ResearchWorkspace })));
+const ToolsWorkspace = lazy(() => import('./components/ToolsWorkspace').then((m) => ({ default: m.ToolsWorkspace })));
+const TradingHudView = lazy(() => import('./components/TradingHudView').then((m) => ({ default: m.TradingHudView })));
+const TradingWorkspace = lazy(() => import('./components/TradingWorkspace').then((m) => ({ default: m.TradingWorkspace })));
+const WorkflowsWorkspace = lazy(() => import('./components/WorkflowsWorkspace').then((m) => ({ default: m.WorkflowsWorkspace })));
+
+function WorkspaceFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center px-6 py-16 text-sm text-slate-500 dark:text-slate-400">
+      Loading workspace…
+    </div>
+  );
+}
 
 interface NavEntry {
   id: WorkspaceView;
@@ -106,13 +116,21 @@ function WorkspaceShell() {
 
   useEffect(() => {
     // Lightweight warm-up ping so cold Render instances wake before the first chart request.
-    void fetch('/api/health').catch(() => {});
-    const startParam =
-      typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('start')?.toLowerCase()
-        : null;
-    if (startParam === 'spy') {
-      setActiveView('trading');
+    void fetch('/api/health/live').catch(() => {});
+    if (typeof window !== 'undefined') {
+      const pathLower = window.location.pathname.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      const startParam = params.get('start')?.toLowerCase();
+      const viewParam = params.get('view')?.toLowerCase();
+      if (pathLower === '/privacy' || pathLower === '/terms') {
+        setActiveView('legal');
+      } else if (startParam === 'spy') {
+        setActiveView('trading');
+      } else if (viewParam === 'plans') {
+        setActiveView('plans');
+      } else if (viewParam === 'trading') {
+        setActiveView('trading');
+      }
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -130,6 +148,8 @@ function WorkspaceShell() {
       ? 'Plans & Usage'
       : activeView === 'admin'
       ? 'Admin & Revenue'
+      : activeView === 'legal'
+      ? 'Privacy & Terms'
       : ALL_NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Home';
 
   const selectView = (view: WorkspaceView) => {
@@ -285,12 +305,21 @@ function WorkspaceShell() {
 
         <PWAInstallButton />
 
-        <div className="px-3 pt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-          {isSyncing
-            ? 'Syncing workspace...'
-            : user
-            ? user.displayName || user.email
-            : 'Guest workspace'}
+        <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="truncate">
+            {isSyncing
+              ? 'Syncing workspace...'
+              : user
+              ? user.displayName || user.email
+              : 'Guest workspace'}
+          </span>
+          <button
+            type="button"
+            onClick={() => selectView('legal')}
+            className="shrink-0 hover:text-slate-900 dark:hover:text-slate-200 underline-offset-2 hover:underline"
+          >
+            Legal
+          </button>
         </div>
       </div>
     </div>
@@ -373,19 +402,22 @@ function WorkspaceShell() {
 
         <main className="flex-1">
           <ErrorBoundary key={activeView}>
-            {activeView === 'home' && <HomeLaunchpad />}
-            {activeView === 'chat' && <ChatWorkspace />}
-            {activeView === 'make' && <MakeWorkspace />}
-            {activeView === 'tools' && <ToolsWorkspace />}
-            {activeView === 'hub' && <OpsWorkspace />}
-            {activeView === 'images' && <ImagesWorkspace />}
-            {activeView === 'workflows' && <WorkflowsWorkspace />}
-            {activeView === 'trading' && <TradingWorkspace />}
-            {activeView === 'research' && <ResearchWorkspace />}
-            {activeView === 'files' && <FilesWorkspace />}
-            {activeView === 'copilot' && <CopilotWorkspace />}
-            {activeView === 'plans' && <PlansWorkspace />}
-            {activeView === 'admin' && <AdminWorkspace />}
+            <Suspense fallback={<WorkspaceFallback />}>
+              {activeView === 'home' && <HomeLaunchpad />}
+              {activeView === 'chat' && <ChatWorkspace />}
+              {activeView === 'make' && <MakeWorkspace />}
+              {activeView === 'tools' && <ToolsWorkspace />}
+              {activeView === 'hub' && <OpsWorkspace />}
+              {activeView === 'images' && <ImagesWorkspace />}
+              {activeView === 'workflows' && <WorkflowsWorkspace />}
+              {activeView === 'trading' && <TradingWorkspace />}
+              {activeView === 'research' && <ResearchWorkspace />}
+              {activeView === 'files' && <FilesWorkspace />}
+              {activeView === 'copilot' && <CopilotWorkspace />}
+              {activeView === 'plans' && <PlansWorkspace />}
+              {activeView === 'admin' && <AdminWorkspace />}
+              {activeView === 'legal' && <LegalWorkspace />}
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
@@ -405,7 +437,13 @@ export default function App() {
   return (
     <ErrorBoundary>
       <WorkspaceProvider>
-        {isHudMode ? <TradingHudView /> : <WorkspaceShell />}
+        {isHudMode ? (
+          <Suspense fallback={<WorkspaceFallback />}>
+            <TradingHudView />
+          </Suspense>
+        ) : (
+          <WorkspaceShell />
+        )}
       </WorkspaceProvider>
     </ErrorBoundary>
   );

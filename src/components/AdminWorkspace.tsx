@@ -79,6 +79,32 @@ interface ServerAnalyticsResponse {
     webhookConfigured: boolean;
     emailConfigured: boolean;
   };
+  runtime?: {
+    rssMb: number;
+    heapUsedMb: number;
+    eventLoopLagMs: number;
+    aiQueue: { active: number; queued: number };
+    marketQueue: { active: number; queued: number };
+  };
+  emailQueue?: {
+    pending: number;
+    maxQueueSize: number;
+  };
+  stripe?: {
+    configured: boolean;
+    mode: string;
+    webhookConfigured: boolean;
+    activeCount: number;
+    pastDueCount: number;
+    recentWebhookFailures: Array<{ at: string; type?: string; error: string }>;
+  };
+  trackRecord?: {
+    totalLogged: number;
+    scoredDirectional: number;
+    hits: number;
+    misses: number;
+    hitRatePct: number | null;
+  };
 }
 
 export function AdminWorkspace() {
@@ -114,6 +140,38 @@ export function AdminWorkspace() {
   // Server live analytics state
   const [serverStats, setServerStats] = useState<ServerAnalyticsResponse | null>(null);
   const [serverStatsError, setServerStatsError] = useState<string | null>(null);
+  const [reconcileSummary, setReconcileSummary] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+
+  const runReconcile = async () => {
+    setReconciling(true);
+    setReconcileSummary(null);
+    try {
+      const res = await authFetch('/api/admin/reconcile');
+      const data = (await res.json()) as {
+        ok?: boolean;
+        configured?: boolean;
+        checkedStripeCount?: number;
+        mismatches?: Array<{ email: string; reason: string }>;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Reconciliation failed.');
+      if (!data.configured) {
+        setReconcileSummary('Stripe is not configured yet (set STRIPE_SECRET_KEY to enable).');
+      } else {
+        const count = data.mismatches?.length ?? 0;
+        setReconcileSummary(
+          count === 0
+            ? `Checked ${data.checkedStripeCount ?? 0} Stripe subscription(s) — zero mismatches.`
+            : `Found ${count} mismatch(es): ${(data.mismatches || []).map((m) => `${m.email} (${m.reason})`).join(', ')}`
+        );
+      }
+    } catch (err) {
+      setReconcileSummary(err instanceof Error ? err.message : 'Reconciliation error.');
+    } finally {
+      setReconciling(false);
+    }
+  };
 
   // Revenue goal planner (quick monetization projection)
   const [goalStd, setGoalStd] = useState(20);
@@ -348,6 +406,71 @@ export function AdminWorkspace() {
           </p>
         </div>
       </section>
+
+      {/* Operations, Runtime & Billing Health Strip */}
+      {serverStats && (
+        <section aria-label="Operations Health" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Runtime &amp; Latency</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {serverStats.runtime ? `${serverStats.runtime.rssMb} MB · ${serverStats.runtime.eventLoopLagMs}ms` : 'Active'}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {serverStats.runtime
+                ? `AI q:${serverStats.runtime.aiQueue.active}/${serverStats.runtime.aiQueue.queued} · Mkt q:${serverStats.runtime.marketQueue.active}/${serverStats.runtime.marketQueue.queued}`
+                : 'Healthy event loop'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Stripe Card Billing</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {serverStats.stripe?.configured ? `${serverStats.stripe.mode.toUpperCase()} (${serverStats.stripe.activeCount} active)` : 'Unconfigured'}
+            </p>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>{serverStats.stripe?.recentWebhookFailures.length ?? 0} webhook errors</span>
+              <button
+                type="button"
+                disabled={reconciling}
+                onClick={() => void runReconcile()}
+                className="text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+              >
+                {reconciling ? 'Checking…' : 'Reconcile'}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Email Retry Queue</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {serverStats.emailQueue?.pending ?? 0} queued
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Resend: {serverStats.billingAlerts.emailConfigured ? 'configured' : 'not set'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">AI Track Record</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {serverStats.trackRecord?.hitRatePct !== null && serverStats.trackRecord?.hitRatePct !== undefined
+                ? `${serverStats.trackRecord.hitRatePct}%`
+                : 'Scoring…'}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {serverStats.trackRecord
+                ? `${serverStats.trackRecord.totalLogged} logged · ${serverStats.trackRecord.hits}H / ${serverStats.trackRecord.misses}M`
+                : '0 analyses logged'}
+            </p>
+          </div>
+        </section>
+      )}
+
+      {reconcileSummary && (
+        <p role="status" className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-4 py-2 text-xs text-slate-700 dark:text-slate-300">
+          {reconcileSummary}
+        </p>
+      )}
 
       {/* Tier Breakdown + Goal Planner */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

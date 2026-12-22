@@ -153,6 +153,14 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
   const [isAiBusy, setIsAiBusy] = useState(false);
   const [quotaInfo, setQuotaInfo] = useState<{ used: number; limit: number; remaining: number } | null>(null);
   const [limitPrompt, setLimitPrompt] = useState<{ title: string; detail: string; upgradeTier?: PaidPlanTier | null } | null>(null);
+  const [staleAsOf, setStaleAsOf] = useState<string | null>(null);
+  const [trackStats, setTrackStats] = useState<{
+    totalLogged: number;
+    scoredDirectional: number;
+    hits: number;
+    misses: number;
+    hitRatePct: number | null;
+  } | null>(null);
   const autoStarterDoneRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -217,6 +225,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           regularMarketPrice?: number;
           regularMarketChangePercent?: number;
           candles?: MarketCandle[];
+          stale?: boolean;
+          staleAsOf?: string;
           error?: string;
         };
         if (!res.ok || !Array.isArray(data.candles) || data.candles.length < 5) {
@@ -226,6 +236,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
         setActiveSymbol(resolvedSym);
         setSearchQuery(resolvedSym);
         setShortName(data.shortName || resolvedSym);
+        setStaleAsOf(data.stale ? data.staleAsOf || 'cached' : null);
         setLiveMeta({
           price: data.regularMarketPrice ?? data.candles[data.candles.length - 1].close,
           changePct: data.regularMarketChangePercent ?? 0,
@@ -237,6 +248,20 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
 
         const summary = analyzeMarketData(data.candles, `${resolvedSym} · ${preset.label}`);
         onSummaryChange?.(summary, resolvedSym);
+        void fetch(`/api/market/track-record?symbol=${encodeURIComponent(resolvedSym)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
+            if (tr && typeof tr.totalLogged === 'number') {
+              setTrackStats({
+                totalLogged: tr.totalLogged,
+                scoredDirectional: tr.scoredDirectional ?? 0,
+                hits: tr.hits ?? 0,
+                misses: tr.misses ?? 0,
+                hitRatePct: tr.hitRatePct ?? null,
+              });
+            }
+          })
+          .catch(() => {});
       } catch (err) {
         setChartError(err instanceof Error ? err.message : 'Market data unavailable right now.');
       } finally {
@@ -717,6 +742,20 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
       if (!data.cached && !data.fallbackUsed) {
         await incrementUsage('analysis');
       }
+      void fetch(`/api/market/track-record?symbol=${encodeURIComponent(activeSymbol)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
+          if (tr && typeof tr.totalLogged === 'number') {
+            setTrackStats({
+              totalLogged: tr.totalLogged,
+              scoredDirectional: tr.scoredDirectional ?? 0,
+              hits: tr.hits ?? 0,
+              misses: tr.misses ?? 0,
+              hitRatePct: tr.hitRatePct ?? null,
+            });
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       const isAbort =
         (err instanceof DOMException && err.name === 'AbortError') ||
@@ -920,6 +959,14 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
               <span className="hidden xl:inline text-[11px] text-slate-400 truncate max-w-[140px]">
                 {shortName}
               </span>
+              {staleAsOf && (
+                <span
+                  title="Upstream market feed is temporarily unavailable; displaying cached candles."
+                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 whitespace-nowrap"
+                >
+                  Stale · {staleAsOf !== 'cached' ? new Date(staleAsOf).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached'}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -1730,6 +1777,14 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                 <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Plot Auto Support / Resistance Levels</span>
               </button>
+              {trackStats && trackStats.totalLogged > 0 && (
+                <p className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 text-center">
+                  Track record ({activeSymbol}): {trackStats.totalLogged} logged
+                  {trackStats.scoredDirectional > 0
+                    ? ` · ${trackStats.hits} hit / ${trackStats.misses} miss (${trackStats.hitRatePct}%)`
+                    : ' · awaiting ≥0.5% move'}
+                </p>
+              )}
             </div>
 
             {/* Conversation History */}

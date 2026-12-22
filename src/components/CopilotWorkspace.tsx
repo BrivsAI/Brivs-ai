@@ -83,8 +83,8 @@ const LOCAL_BRIDGE_STARTER = `#!/usr/bin/env node
 /**
  * BRIVS Local Desktop Bridge (Starter)
  * ------------------------------------------------------------
- * Hosted web apps (like brivs-ai.onrender.com) run inside the browser
- * security sandbox and cannot directly control your OS mouse/keyboard.
+ * Hosted web apps run inside the browser security sandbox and cannot
+ * directly control your OS mouse/keyboard.
  *
  * Run this companion server locally on your own machine when you want
  * OS-level automation (via Playwright or nut.js) with explicit approval.
@@ -97,7 +97,7 @@ import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 
 const PORT = 4789;
-const ALLOWED_ORIGIN = process.env.BRIVS_ORIGIN || 'https://brivs-ai.onrender.com';
+const ALLOWED_ORIGIN = process.env.BRIVS_ORIGIN || process.env.BASE_URL || 'https://your-domain.com';
 
 const rl = readline.createInterface({ input, output });
 
@@ -1513,7 +1513,7 @@ export function CopilotWorkspace() {
                 Screen & Tab Vision Copilot
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                On <span className="font-mono text-xs">brivs-ai.onrender.com</span>, BRIVS AI can already watch any shared screen, trading chart, or browser tab using Groq Vision, diagnose what is on screen, guide your clicks step-by-step, and turn those observations into live workflows inside your workspace.
+                In your browser, BRIVS AI can already watch any shared screen, trading chart, or browser tab using Groq Vision, diagnose what is on screen, guide your clicks step-by-step, and turn those observations into live workflows inside your workspace.
               </p>
               <ul className="list-disc pl-5 space-y-1 text-sm text-slate-700 dark:text-slate-300">
                 <li>Works in Chrome, Edge, and Firefox with zero local install</li>
