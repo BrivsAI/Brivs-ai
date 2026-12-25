@@ -5,7 +5,7 @@ import {
   calculateSMA,
   findSwingLevels,
   type MarketCandle,
-} from './tradingEngine';
+} from './tradingEngine.ts';
 
 export type ChartStyle = 'candles' | 'line';
 export type DrawingTool = 'cursor' | 'hline' | 'trendline';
