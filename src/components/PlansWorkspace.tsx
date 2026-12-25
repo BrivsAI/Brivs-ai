@@ -6,9 +6,11 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  HardDrive,
   KeyRound,
   Loader2,
   Mail,
+  Minus,
   QrCode,
   ShieldCheck,
   Zap,
@@ -39,6 +41,7 @@ export function PlansWorkspace() {
     user,
     isAdmin,
     setActiveView,
+    setBackupOpen,
     signIn,
     signOut,
     authError,
@@ -302,32 +305,35 @@ export function PlansWorkspace() {
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-6 py-8 space-y-8">
-      <div className="space-y-1.5">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+    <div className="max-w-5xl mx-auto px-5 sm:px-6 py-8 sm:py-10 space-y-8">
+      <div className="space-y-2 max-w-2xl">
+        <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400">
+          Transparent Pricing
+        </p>
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
           Membership Plans &amp; Usage
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Simple Venmo-only pricing (@{VENMO_HANDLE}): Standard $5/mo, Pro $15/mo, or Ultimate $35/mo — with an Instant 24h Access Pass on your first upgrade so you never wait.
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          Built around server-computed indicators, structured chart reads with invalidation levels, and always-saved data. Pay by card when enabled or directly via Venmo (@{VENMO_HANDLE}) with an instant 24h access pass on your first upgrade.
         </p>
       </div>
 
       {/* Account Sync & Usage Meters */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-        <div className="md:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-1">
+        <div className="md:col-span-5 bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-1.5">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               BRIVS AI Account
             </h2>
             {user ? (
-              <p className="text-sm text-slate-600 dark:text-slate-400">
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 Signed in as{' '}
                 <span className="font-medium text-slate-900 dark:text-slate-100">{user.email}</span>
                 {isAdmin ? ' (Creator Admin).' : '. Your plan and workspace sync across devices.'}
               </p>
             ) : (
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                Guest preview mode (5 quick demo calls). Sign in with Google to unlock your Free workspace and upgrade to a paid plan.
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                Guest mode saves everything on this device. Sign in with Google to sync across devices and keep your membership active anywhere.
               </p>
             )}
             {authError && (
@@ -336,26 +342,36 @@ export function PlansWorkspace() {
               </p>
             )}
           </div>
-          {user ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signIn()}
+                className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 transition-opacity"
+              >
+                Sign in with Google
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void signOut()}
-              className="self-start px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              onClick={() => setBackupOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
-              Sign Out
+              <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Backup &amp; Sync</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void signIn()}
-              className="self-start px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
-            >
-              Sign in with Google
-            </button>
-          )}
+          </div>
         </div>
 
-        <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="md:col-span-7 bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Current Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier})
@@ -421,12 +437,12 @@ export function PlansWorkspace() {
           return (
             <div
               key={item.tier}
-              className={`rounded-xl border p-6 flex flex-col justify-between gap-6 ${
+              className={`rounded-2xl border p-6 flex flex-col justify-between gap-6 transition-colors ${
                 isCurrent || isProvisionalCurrent || isSelectedForCheckout
-                  ? 'bg-white dark:bg-slate-900 border-blue-600 ring-1 ring-blue-600/30'
+                  ? 'bg-white dark:bg-[#0E131D] border-blue-600 ring-1 ring-blue-600/25'
                   : isFeatured
-                  ? 'bg-white dark:bg-slate-900 border-blue-500/70'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                  ? 'bg-white dark:bg-[#0E131D] border-blue-500/70 shadow-sm'
+                  : 'bg-white dark:bg-[#0E131D] border-slate-200/80 dark:border-slate-800'
               }`}
             >
               <div className="space-y-4">
@@ -521,11 +537,77 @@ export function PlansWorkspace() {
         </p>
       )}
 
+      {/* Side-by-Side Feature Matrix */}
+      <section
+        aria-label="Plan feature comparison"
+        className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0E131D] overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800/80">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Compare Every Plan Side by Side
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Honest limits and real tools — no fake signals or vague promises.
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs min-w-[600px]">
+            <thead>
+              <tr className="border-b border-slate-100 dark:border-slate-800/80 text-slate-500 dark:text-slate-400">
+                <th className="py-3 px-6 font-medium">Capability</th>
+                <th className="py-3 px-3 font-medium text-center">Free ($0)</th>
+                <th className="py-3 px-3 font-medium text-center">Standard ($5)</th>
+                <th className="py-3 px-3 font-semibold text-center text-blue-600 dark:text-blue-400">Pro ($15)</th>
+                <th className="py-3 px-4 font-medium text-center">Ultimate ($35)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-slate-700 dark:text-slate-300">
+              {[
+                { label: 'AI Chart Analyses / month', values: ['5', '40', '200', '1,000'] },
+                { label: 'Chat Messages / month', values: ['12', '250', '1,200', '5,000'] },
+                { label: 'Model Routing Tier', values: ['Fast capped', 'Paid fast', 'Deep reasoning', 'Priority strongest'] },
+                { label: 'Live Chart, Scanner & Backtest Lab', values: [true, true, true, true] },
+                { label: 'Local Auto-Save & JSON Backup', values: [true, true, true, true] },
+                { label: 'Cloud Sync Across Devices', values: [true, true, true, true] },
+                { label: 'Screen Copilot (Live View)', values: [false, true, true, true] },
+                { label: 'Media Studio (Images & Motion Video)', values: [false, true, true, true] },
+                { label: 'Options Payoff Lab', values: [false, false, true, true] },
+                { label: 'Monte Carlo & Risk Sim', values: [false, false, true, true] },
+              ].map((row) => (
+                <tr key={row.label} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
+                  <td className="py-3 px-6 font-medium text-slate-800 dark:text-slate-200">
+                    {row.label}
+                  </td>
+                  {row.values.map((val, idx) => (
+                    <td
+                      key={`${row.label}-${idx}`}
+                      className={`py-3 px-3 text-center font-mono tabular-nums ${
+                        idx === 2 ? 'bg-blue-50/35 dark:bg-blue-950/15' : ''
+                      }`}
+                    >
+                      {typeof val === 'boolean' ? (
+                        val ? (
+                          <Check className="w-4 h-4 text-blue-600 dark:text-blue-400 mx-auto" aria-label="Included" />
+                        ) : (
+                          <Minus className="w-3.5 h-3.5 text-slate-300 dark:text-slate-700 mx-auto" aria-label="Not included" />
+                        )
+                      ) : (
+                        <span className="text-[11px]">{val}</span>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Venmo @Brivs44 Express Checkout Panel */}
       {selectedCheckoutDef && (
         <section
           aria-label="Venmo Payment Checkout"
-          className="bg-white dark:bg-slate-900 border border-blue-600/60 rounded-xl p-6 space-y-5"
+          className="bg-white dark:bg-[#0E131D] border border-blue-600/60 rounded-2xl p-6 space-y-5"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
             <div className="space-y-1">
@@ -707,7 +789,7 @@ export function PlansWorkspace() {
 
       {/* User's Venmo Request History */}
       {myPaymentRequests.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+        <div className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Your Venmo Activation Requests
           </h2>
@@ -742,7 +824,7 @@ export function PlansWorkspace() {
       )}
 
       {/* Redeem Promo / Gift Access Code */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+      <section className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
         <div className="flex items-start gap-3">
           <KeyRound className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
@@ -792,7 +874,7 @@ export function PlansWorkspace() {
       </section>
 
       {user && emailPrefs && (
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+        <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0E131D] p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -865,7 +947,7 @@ export function PlansWorkspace() {
       )}
 
       {/* Continuous Updates & Billing Support Notice */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-[#F2F1EE]/70 dark:bg-[#0E131D]/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             BRIVS AI is actively updated &amp; improved every week

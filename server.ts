@@ -95,6 +95,7 @@ import {
 } from './server/stripeBilling.ts';
 import { AnalysisTrackRecord } from './server/analysisTrackRecord.ts';
 import { analyzeMarketData, type MarketCandle } from './src/utils/tradingEngine.ts';
+import { normalizeSymbolInput } from './src/utils/chartMath.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -108,9 +109,16 @@ const publicIpLimiter = new SlidingWindowIpLimiter(5000);
 const stripeStore = new StripeBillingStore();
 const trackRecord = new AnalysisTrackRecord(250);
 const MARKET_DATA_TIMEOUT_MS = Math.min(20_000, Math.max(2_000, Number(process.env.MARKET_DATA_TIMEOUT_MS || 8000)));
-const MARKET_FRESH_TTL_MS = 5 * 60_000;
+const MARKET_INTRADAY_TTL_MS = 20_000;
+const MARKET_DAILY_TTL_MS = 60_000;
 const MARKET_STALE_TTL_MS = 24 * 60 * 60_000;
 const marketChartCache = new Map<string, { ts: number; data: Record<string, unknown> }>();
+
+function getMarketFreshTtlMs(interval: string): number {
+  return interval === '5m' || interval === '15m' || interval === '1h'
+    ? MARKET_INTRADAY_TTL_MS
+    : MARKET_DAILY_TTL_MS;
+}
 
 const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practical AI assistant inside the BRIVS AI workstation.
 
@@ -3195,17 +3203,18 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   const symbolSearchCache = new Map<string, { ts: number; results: Array<Record<string, unknown>> }>();
 
   async function fetchYahooChartCandles(symbolRaw: string, range = '3mo', interval = '1d') {
-    const cleanSymbol = symbolRaw.trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
+    const cleanSymbol = normalizeSymbolInput(symbolRaw);
     if (!cleanSymbol) {
-      throw new Error('Enter a valid ticker symbol (e.g. SPY, NVDA, BTC-USD).');
+      throw new Error('Enter a valid ticker symbol (e.g. SPY, NVDA, BTC-USD, EURUSD, GC=F).');
     }
     const allowedRanges = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y']);
     const allowedIntervals = new Set(['5m', '15m', '1h', '1d', '1wk', '1mo']);
     const safeRange = allowedRanges.has(range) ? range : '3mo';
     const safeInterval = allowedIntervals.has(interval) ? interval : '1d';
+    const freshTtlMs = getMarketFreshTtlMs(safeInterval);
     const cacheKey = `${cleanSymbol}:${safeRange}:${safeInterval}`;
     const cached = marketChartCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < MARKET_FRESH_TTL_MS) {
+    if (cached && Date.now() - cached.ts < freshTtlMs) {
       return cached.data as {
         symbol: string;
         shortName: string;
@@ -3214,6 +3223,8 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         regularMarketPrice: number;
         regularMarketChangePercent: number;
         candles: MarketCandle[];
+        fetchedAt?: string;
+        cacheTtlSec?: number;
         stale?: boolean;
         staleAsOf?: string;
       };
@@ -3343,6 +3354,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         ? result.meta.regularMarketChangePercent
         : ((lastClose - prevClose) / prevClose) * 100;
 
+    const fetchedAt = new Date().toISOString();
     const chartResult = {
       symbol: result.meta?.symbol || cleanSymbol,
       shortName: result.meta?.shortName || result.meta?.longName || cleanSymbol,
@@ -3351,7 +3363,9 @@ Give a clear, specific, actionable answer based directly on what is visible on s
       regularMarketPrice: result.meta?.regularMarketPrice ?? lastClose,
       regularMarketChangePercent: Number(computedChangePct.toFixed(2)),
       candles,
-      dataAsOf: candles[candles.length - 1]?.date || new Date().toISOString().slice(0, 10),
+      dataAsOf: candles[candles.length - 1]?.date || fetchedAt.slice(0, 10),
+      fetchedAt,
+      cacheTtlSec: Math.round(freshTtlMs / 1000),
     };
     marketChartCache.set(cacheKey, { ts: Date.now(), data: chartResult });
     if (marketChartCache.size > 300) {
@@ -3431,7 +3445,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
   });
 
   app.get('/api/market/chart', async (req: Request, res: Response) => {
-    const ipCheck = publicIpLimiter.check(`market-chart:${req.ip || 'unknown'}`, 60, 60_000);
+    const ipCheck = publicIpLimiter.check(`market-chart:${req.ip || 'unknown'}`, 120, 60_000);
     if (!ipCheck.allowed) {
       res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
       res.status(429).json({ error: 'Chart rate limit reached. Please wait a few seconds.' });

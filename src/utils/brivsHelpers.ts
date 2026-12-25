@@ -61,9 +61,10 @@ export const FREE_TRIAL_PLAN: PlanDefinition = {
   monthlyMessages: PLAN_CONFIG.Free.monthlyMessages,
   monthlyAnalyses: PLAN_CONFIG.Free.monthlyAnalyses,
   highlights: [
-    'Market Workspace live chart & fullscreen terminal',
-    `${PLAN_CONFIG.Free.monthlyAnalyses} AI chart analyses/mo on fast capped model`,
-    'Scanner, Backtest Lab & Paper Journal included',
+    'Live chart terminal with fullscreen mode',
+    `${PLAN_CONFIG.Free.monthlyAnalyses} grounded AI chart reads/mo`,
+    'Scanner, Backtest Lab & Paper Journal',
+    'Local auto-save & JSON backup export',
   ],
 };
 
@@ -77,15 +78,15 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyMessages: PLAN_CONFIG.Standard.monthlyMessages,
     monthlyAnalyses: PLAN_CONFIG.Standard.monthlyAnalyses,
     highlights: [
-      `${PLAN_CONFIG.Standard.monthlyAnalyses} grounded AI chart analyses/mo`,
-      `${PLAN_CONFIG.Standard.monthlyMessages} messages/mo on paid model routing`,
-      'Screen Copilot & Image Studio included',
-      'Saved cloud history & workflows',
+      `${PLAN_CONFIG.Standard.monthlyAnalyses} grounded chart reads/mo (server indicators)`,
+      `${PLAN_CONFIG.Standard.monthlyMessages} messages/mo across chat & files`,
+      'Screen Copilot & Media Studio (images + video)',
+      'Cloud sync across devices + full backups',
     ],
   },
   {
     tier: 'Pro',
-    audience: 'For daily multi-timeframe analysis',
+    audience: 'Daily multi-timeframe',
     priceUsd: PLAN_CONFIG.Pro.priceUsd,
     priceLabel: `$${PLAN_CONFIG.Pro.priceUsd}`,
     cadence: 'per month',
@@ -94,9 +95,9 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     featured: true,
     highlights: [
       'Everything in Standard',
-      `${PLAN_CONFIG.Pro.monthlyAnalyses} analyses/mo with deeper reasoning`,
+      `${PLAN_CONFIG.Pro.monthlyAnalyses} chart reads/mo with deeper reasoning`,
       'Options Payoff & Monte Carlo Risk Labs',
-      'Web Research Briefs & File Q&A',
+      'Web Research Briefs & multi-file Q&A',
     ],
   },
   {
@@ -109,8 +110,8 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyAnalyses: PLAN_CONFIG.Ultimate.monthlyAnalyses,
     highlights: [
       'Everything in Pro',
-      `${PLAN_CONFIG.Ultimate.monthlyAnalyses} analyses/mo fair-use priority routing`,
-      'Strongest model tier for deep chart reads',
+      `${PLAN_CONFIG.Ultimate.monthlyAnalyses} chart reads/mo · priority routing`,
+      'Strongest reasoning tier for deep setups',
       'Full exports, Screen Copilot & live alerts',
     ],
   },

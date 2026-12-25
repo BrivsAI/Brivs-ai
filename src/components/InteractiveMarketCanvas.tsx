@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import {
   clampViewport,
+  formatAssetPrice,
   formatChartPrice,
   formatCompactVolume,
   indexToX,
@@ -30,6 +31,8 @@ interface InteractiveMarketCanvasProps {
   onHoverBar: (info: { bar: MarketCandle; index: number } | null) => void;
   isDark: boolean;
   timeframeId: string;
+  symbol?: string;
+  currency?: string;
 }
 
 function formatAxisDate(dateStr: string, timeframeId: string): string {
@@ -72,6 +75,8 @@ export function InteractiveMarketCanvas({
   onHoverBar,
   isDark,
   timeframeId,
+  symbol,
+  currency,
 }: InteractiveMarketCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -262,7 +267,7 @@ export function InteractiveMarketCanvas({
       const collides = occupiedPriceYs.some((oy) => Math.abs(oy - y) < 14);
       if (!collides) {
         ctx.fillStyle = axisText;
-        ctx.fillText(formatChartPrice(priceVal), layout.leftX + layout.plotW + 8, y);
+        ctx.fillText(formatChartPrice(priceVal, symbol), layout.leftX + layout.plotW + 8, y);
       }
     }
 
@@ -532,7 +537,7 @@ export function InteractiveMarketCanvas({
       ctx.font = '600 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatChartPrice(d.price), layout.leftX + layout.plotW + 6, y);
+      ctx.fillText(formatChartPrice(d.price, symbol), layout.leftX + layout.plotW + 6, y);
     }
 
     // Live last price line & axis tag
@@ -558,7 +563,7 @@ export function InteractiveMarketCanvas({
         ctx.font = '600 10px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(formatChartPrice(lastCandle.close), layout.leftX + layout.plotW + 6, lastY);
+        ctx.fillText(formatChartPrice(lastCandle.close, symbol), layout.leftX + layout.plotW + 6, lastY);
       }
     }
 
@@ -758,7 +763,7 @@ export function InteractiveMarketCanvas({
         ctx.font = '600 10px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(formatChartPrice(hoverPrice), layout.leftX + layout.plotW + 6, hover.y);
+        ctx.fillText(formatChartPrice(hoverPrice, symbol), layout.leftX + layout.plotW + 6, hover.y);
       }
 
       // X-axis crosshair date tag
@@ -786,7 +791,7 @@ export function InteractiveMarketCanvas({
       ctx.textBaseline = 'bottom';
       ctx.fillText(`Vol ${formatCompactVolume(candles[li].volume)}`, layout.leftX + 6, layout.priceTop + layout.priceH - 4);
     }
-  }, [series, chartStyle, settings, viewport, drawings, drawingTool, isDark, timeframeId, getLayout, getPriceBounds]);
+  }, [series, chartStyle, settings, viewport, drawings, drawingTool, isDark, timeframeId, symbol, getLayout, getPriceBounds]);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -859,7 +864,7 @@ export function InteractiveMarketCanvas({
         id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'hline',
         price,
-        label: `Level $${formatChartPrice(price)}`,
+        label: `Level ${symbol ? formatAssetPrice(price, symbol, currency) : `$${formatChartPrice(price)}`}`,
         color: isDark ? '#60a5fa' : '#2563eb',
       });
       return;

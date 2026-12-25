@@ -33,7 +33,16 @@ import {
   type WorkflowItem,
   type WorkspaceView,
 } from '../utils/brivsHelpers';
+import {
+  buildBackupPayload,
+  isDemoTradeId,
+  mergeById,
+  parseBackupJson,
+  type BackupSummary,
+} from '../utils/backupData';
 import type { PaperTradeRecord } from '../utils/tradingEngine';
+
+export type SaveStatus = 'saved-local' | 'saving' | 'synced' | 'offline-saved';
 
 export interface ChatTurn {
   id: string;
@@ -171,10 +180,14 @@ function createDefaultSnapshot(): LocalStorageSnapshot {
   };
 }
 
-function loadLocalSnapshot(): LocalStorageSnapshot {
+function getUserCacheKey(uid: string): string {
+  return `brivs_ai_cloud_cache_v1_${uid}`;
+}
+
+function loadCachedSnapshot(key: string): LocalStorageSnapshot | null {
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) return createDefaultSnapshot();
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LocalStorageSnapshot>;
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
@@ -186,8 +199,16 @@ function loadLocalSnapshot(): LocalStorageSnapshot {
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
     };
   } catch {
-    return createDefaultSnapshot();
+    return null;
   }
+}
+
+function loadLocalSnapshot(): LocalStorageSnapshot {
+  return loadCachedSnapshot(LOCAL_STORAGE_KEY) ?? createDefaultSnapshot();
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 interface WorkspaceContextValue {
@@ -210,6 +231,16 @@ interface WorkspaceContextValue {
   updatePersonalProfile: (next: PersonalAiProfile) => void;
   personalizeOpen: boolean;
   setPersonalizeOpen: (open: boolean) => void;
+
+  saveStatus: SaveStatus;
+  lastSavedLabel: string | null;
+  syncError: string | null;
+  backupOpen: boolean;
+  setBackupOpen: (open: boolean) => void;
+  exportBackupJson: () => string;
+  importBackupJson: (rawJson: string) => Promise<
+    { ok: true; summary: BackupSummary } | { ok: false; error: string }
+  >;
 
   user: User | null;
   isAdmin: boolean;
@@ -312,6 +343,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [pendingResearchTopic, setPendingResearchTopic] = useState<string | null>(null);
   const [personalProfile, setPersonalProfile] = useState<PersonalAiProfile>(() => loadPersonalProfile());
   const [personalizeOpen, setPersonalizeOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved-local');
+  const [lastSavedLabel, setLastSavedLabel] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -354,20 +389,25 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  // Persist local snapshot whenever guest state changes
+  // Always mirror workspace state to localStorage (scoped per uid when signed in)
+  // so users never lose chats, trades, workflows, or briefs even offline.
   useEffect(() => {
-    if (user) return;
     try {
+      const storageKey = user ? getUserCacheKey(user.uid) : LOCAL_STORAGE_KEY;
       const snap: LocalStorageSnapshot = {
         theme,
         messagesUsed,
         analysesUsed,
-        conversations: conversations.slice(0, 25),
-        workflows: workflows.slice(0, 25),
-        trades: trades.slice(0, 100),
-        projects: projects.slice(0, 30),
+        conversations: conversations.slice(0, 50),
+        workflows: workflows.slice(0, 50),
+        trades: trades.slice(0, 200),
+        projects: projects.slice(0, 50),
       };
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snap));
+      localStorage.setItem(storageKey, JSON.stringify(snap));
+      setLastSavedLabel(nowTimeLabel());
+      if (!user) {
+        setSaveStatus('saved-local');
+      }
     } catch {
       // Ignore storage quota errors
     }
@@ -579,7 +619,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Load conversations
+      const guestSnapshot = loadLocalSnapshot();
+      const userCache = loadCachedSnapshot(getUserCacheKey(uid));
+      let hadSyncIssue = false;
+
+      // Load conversations (merging any guest/cached threads so nothing is lost on sign-in)
       try {
         const convQ = query(
           collection(db, 'conversations'),
@@ -616,10 +660,41 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             messages: msgs,
           });
         }
-        setConversations(loadedConvs);
-        setActiveConversationId(loadedConvs[0]?.id ?? null);
+        const mergedConvs = mergeById(
+          loadedConvs,
+          mergeById(userCache?.conversations ?? [], guestSnapshot.conversations)
+        );
+        setConversations(mergedConvs);
+        setActiveConversationId(mergedConvs[0]?.id ?? null);
+
+        // Migrate any guest-only conversations to Firestore cleanly
+        const existingIds = new Set(loadedConvs.map((c) => c.id));
+        const toMigrate = mergedConvs.filter((c) => !existingIds.has(c.id) && c.messages.length > 0).slice(0, 10);
+        for (const conv of toMigrate) {
+          void setDoc(doc(db, 'conversations', conv.id), {
+            ownerId: uid,
+            title: sanitizeText(conv.title, 160),
+            mode: conv.mode,
+            preview: sanitizeText(conv.preview, 300),
+            messageCount: conv.messages.length,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+            .then(async () => {
+              for (const msg of conv.messages.slice(0, 40)) {
+                await setDoc(doc(db, 'conversations', conv.id, 'messages', msg.id), {
+                  ownerId: uid,
+                  role: msg.role,
+                  content: sanitizeText(msg.content, 25000),
+                  createdAt: serverTimestamp(),
+                });
+              }
+            })
+            .catch(() => {});
+        }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'conversations');
+        console.warn('Conversation sync paused:', err);
+        hadSyncIssue = true;
       }
 
       // Load workflows
@@ -632,21 +707,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         );
         const wfSnap = await getDocs(wfQ);
         if (!wfSnap.empty) {
-          setWorkflows(
-            wfSnap.docs.map((wDoc) => {
-              const d = wDoc.data();
-              return {
-                id: wDoc.id,
-                title: String(d.title || ''),
-                goal: String(d.goal || ''),
-                category: String(d.category || 'Productivity'),
-                steps: Array.isArray(d.steps) ? d.steps : [],
-              };
-            })
-          );
+          const cloudWfs: WorkflowItem[] = wfSnap.docs.map((wDoc) => {
+            const d = wDoc.data();
+            return {
+              id: wDoc.id,
+              title: String(d.title || ''),
+              goal: String(d.goal || ''),
+              category: String(d.category || 'Productivity'),
+              steps: Array.isArray(d.steps) ? d.steps : [],
+            };
+          });
+          setWorkflows(mergeById(cloudWfs, userCache?.workflows ?? []));
         } else {
-          for (const starter of STARTER_WORKFLOWS) {
-            const newId = makeId('wf');
+          const initialWfs =
+            guestSnapshot.workflows.length > 0 ? guestSnapshot.workflows : STARTER_WORKFLOWS;
+          for (const starter of initialWfs.slice(0, 10)) {
+            const newId = starter.id || makeId('wf');
             await setDoc(doc(db, 'workflows', newId), {
               ownerId: uid,
               title: sanitizeText(starter.title, 160),
@@ -657,13 +733,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
               updatedAt: serverTimestamp(),
             });
           }
-          setWorkflows(STARTER_WORKFLOWS);
+          setWorkflows(initialWfs);
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'workflows');
+        console.warn('Workflow sync paused:', err);
+        hadSyncIssue = true;
       }
 
-      // Load paper trades
+      // Load paper trades (preserving non-demo guest trades created before sign-in)
       try {
         const tradeQ = query(
           collection(db, 'trades'),
@@ -672,25 +749,47 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           limit(50)
         );
         const tradeSnap = await getDocs(tradeQ);
-        setTrades(
-          tradeSnap.docs.map((tDoc) => {
-            const d = tDoc.data();
-            return {
-              id: tDoc.id,
-              symbol: String(d.symbol || ''),
-              direction: d.direction === 'Short' ? 'Short' : 'Long',
-              entryPrice: Number(d.entryPrice || 0),
-              exitPrice: Number(d.exitPrice || 0),
-              quantity: Number(d.quantity || 0),
-              pnl: Number(d.pnl || 0),
-              setup: String(d.setup || ''),
-              notes: String(d.notes || ''),
-              tradeDate: String(d.tradeDate || ''),
-            };
-          })
+        const cloudTrades: PaperTradeRecord[] = tradeSnap.docs.map((tDoc) => {
+          const d = tDoc.data();
+          return {
+            id: tDoc.id,
+            symbol: String(d.symbol || ''),
+            direction: d.direction === 'Short' ? 'Short' : 'Long',
+            entryPrice: Number(d.entryPrice || 0),
+            exitPrice: Number(d.exitPrice || 0),
+            quantity: Number(d.quantity || 0),
+            pnl: Number(d.pnl || 0),
+            setup: String(d.setup || ''),
+            notes: String(d.notes || ''),
+            tradeDate: String(d.tradeDate || ''),
+          };
+        });
+        const realGuestTrades = guestSnapshot.trades.filter((t) => !isDemoTradeId(t.id));
+        const mergedTrades = mergeById(
+          cloudTrades,
+          mergeById(userCache?.trades.filter((t) => !isDemoTradeId(t.id)) ?? [], realGuestTrades)
         );
+        setTrades(mergedTrades);
+        const cloudTradeIds = new Set(cloudTrades.map((t) => t.id));
+        for (const tr of mergedTrades.filter((t) => !cloudTradeIds.has(t.id)).slice(0, 20)) {
+          void setDoc(doc(db, 'trades', tr.id), {
+            ownerId: uid,
+            symbol: sanitizeText(tr.symbol.toUpperCase(), 20),
+            direction: tr.direction,
+            entryPrice: tr.entryPrice,
+            exitPrice: tr.exitPrice,
+            quantity: tr.quantity,
+            pnl: tr.pnl,
+            setup: sanitizeText(tr.setup, 120),
+            notes: sanitizeText(tr.notes, 2000),
+            tradeDate: sanitizeText(tr.tradeDate, 32),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'trades');
+        console.warn('Trade sync paused:', err);
+        hadSyncIssue = true;
       }
 
       // Load saved projects/briefs
@@ -702,22 +801,35 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           limit(30)
         );
         const projSnap = await getDocs(projQ);
-        setProjects(
-          projSnap.docs.map((pDoc) => {
-            const d = pDoc.data();
-            return {
-              id: pDoc.id,
-              kind: (d.kind as SavedArtifactItem['kind']) || 'brand-project',
-              title: String(d.title || ''),
-              summary: String(d.summary || ''),
-              content: String(d.content || ''),
-              createdAtLabel: 'Saved to cloud',
-            };
-          })
+        const cloudProjects: SavedArtifactItem[] = projSnap.docs.map((pDoc) => {
+          const d = pDoc.data();
+          return {
+            id: pDoc.id,
+            kind: (d.kind as SavedArtifactItem['kind']) || 'brand-project',
+            title: String(d.title || ''),
+            summary: String(d.summary || ''),
+            content: String(d.content || ''),
+            createdAtLabel: 'Saved to cloud',
+          };
+        });
+        const mergedProjects = mergeById(
+          cloudProjects,
+          mergeById(userCache?.projects ?? [], guestSnapshot.projects)
         );
+        setProjects(mergedProjects);
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'projects');
+        console.warn('Project sync paused:', err);
+        hadSyncIssue = true;
       }
+
+      if (hadSyncIssue) {
+        setSaveStatus('offline-saved');
+        setSyncError('Showing locally saved workspace while cloud reconnects.');
+      } else {
+        setSyncError(null);
+        setSaveStatus('synced');
+      }
+      setLastSavedLabel(nowTimeLabel());
     } finally {
       setIsSyncing(false);
     }
@@ -1159,6 +1271,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (user && user.emailVerified) {
       const uid = user.uid;
       const convRef = doc(db, 'conversations', targetId);
+      setSaveStatus('saving');
       try {
         if (!existingConv) {
           await setDoc(convRef, {
@@ -1191,9 +1304,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           content: assistantTurn.content,
           createdAt: serverTimestamp(),
         });
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `conversations/${targetId}`);
+        console.warn('Cloud chat save fallback to local cache:', err);
+        setSaveStatus('offline-saved');
+        setSyncError('Saved on this device. Cloud sync will resume automatically.');
       }
+    } else {
+      setSaveStatus('saved-local');
     }
 
     return targetId;
@@ -1205,10 +1324,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setActiveConversationId(null);
     }
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await deleteDoc(doc(db, 'conversations', convId));
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `conversations/${convId}`);
+        console.warn('Cloud chat delete fallback:', err);
+        setSaveStatus('offline-saved');
       }
     }
   };
@@ -1235,6 +1358,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (user && user.emailVerified) {
       const uid = user.uid;
       const wfRef = doc(db, 'workflows', cleanWf.id);
+      setSaveStatus('saving');
       try {
         if (!exists) {
           await setDoc(wfRef, {
@@ -1255,8 +1379,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
         }
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workflows/${cleanWf.id}`);
+        console.warn('Cloud workflow save fallback:', err);
+        setSaveStatus('offline-saved');
+        setSyncError('Workflow saved locally. Cloud sync pending.');
       }
     }
   };
@@ -1264,10 +1392,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const deleteWorkflow = async (id: string) => {
     setWorkflows((prev) => prev.filter((w) => w.id !== id));
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await deleteDoc(doc(db, 'workflows', id));
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `workflows/${id}`);
+        console.warn('Cloud workflow delete fallback:', err);
+        setSaveStatus('offline-saved');
       }
     }
   };
@@ -1284,6 +1416,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setTrades((prev) => [cleanTrade, ...prev]);
 
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await setDoc(doc(db, 'trades', cleanTrade.id), {
           ownerId: user.uid,
@@ -1299,8 +1432,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `trades/${cleanTrade.id}`);
+        console.warn('Cloud trade save fallback:', err);
+        setSaveStatus('offline-saved');
+        setSyncError('Trade saved locally. Cloud sync pending.');
       }
     }
   };
@@ -1308,10 +1445,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const deleteTrade = async (id: string) => {
     setTrades((prev) => prev.filter((t) => t.id !== id));
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await deleteDoc(doc(db, 'trades', id));
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `trades/${id}`);
+        console.warn('Cloud trade delete fallback:', err);
+        setSaveStatus('offline-saved');
       }
     }
   };
@@ -1330,6 +1471,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setProjects((prev) => [item, ...prev]);
 
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await setDoc(doc(db, 'projects', item.id), {
           ownerId: user.uid,
@@ -1340,8 +1482,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `projects/${item.id}`);
+        console.warn('Cloud brief save fallback:', err);
+        setSaveStatus('offline-saved');
+        setSyncError('Brief saved locally. Cloud sync pending.');
       }
     }
     return item;
@@ -1350,12 +1496,122 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const deleteArtifact = async (id: string) => {
     setProjects((prev) => prev.filter((p) => p.id !== id));
     if (user && user.emailVerified) {
+      setSaveStatus('saving');
       try {
         await deleteDoc(doc(db, 'projects', id));
+        setSaveStatus('synced');
+        setSyncError(null);
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `projects/${id}`);
+        console.warn('Cloud brief delete fallback:', err);
+        setSaveStatus('offline-saved');
       }
     }
+  };
+
+  const exportBackupJson = () => {
+    const payload = buildBackupPayload({
+      theme,
+      personalProfile,
+      conversations,
+      workflows,
+      trades,
+      projects,
+    });
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const importBackupJson = async (
+    rawJson: string
+  ): Promise<{ ok: true; summary: BackupSummary } | { ok: false; error: string }> => {
+    const parsed = parseBackupJson(rawJson);
+    if (!parsed.ok) return parsed;
+
+    const mergedConvs = mergeById(parsed.payload.conversations, conversations);
+    const mergedWfs = mergeById(parsed.payload.workflows, workflows);
+    const mergedTrades = mergeById(parsed.payload.trades, trades);
+    const mergedProjects = mergeById(parsed.payload.projects, projects);
+
+    setTheme(parsed.payload.theme);
+    updatePersonalProfile(parsed.payload.personalProfile);
+    setConversations(mergedConvs);
+    setActiveConversationId(mergedConvs[0]?.id ?? null);
+    setWorkflows(mergedWfs);
+    setTrades(mergedTrades);
+    setProjects(mergedProjects);
+
+    if (user && user.emailVerified) {
+      setSaveStatus('saving');
+      try {
+        const uid = user.uid;
+        for (const conv of parsed.payload.conversations.slice(0, 15)) {
+          await setDoc(doc(db, 'conversations', conv.id), {
+            ownerId: uid,
+            title: sanitizeText(conv.title, 160),
+            mode: conv.mode,
+            preview: sanitizeText(conv.preview, 300),
+            messageCount: conv.messages.length,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          for (const msg of conv.messages.slice(0, 40)) {
+            await setDoc(doc(db, 'conversations', conv.id, 'messages', msg.id), {
+              ownerId: uid,
+              role: msg.role,
+              content: sanitizeText(msg.content, 25000),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+        for (const tr of parsed.payload.trades.filter((t) => !isDemoTradeId(t.id)).slice(0, 30)) {
+          await setDoc(doc(db, 'trades', tr.id), {
+            ownerId: uid,
+            symbol: tr.symbol,
+            direction: tr.direction,
+            entryPrice: tr.entryPrice,
+            exitPrice: tr.exitPrice,
+            quantity: tr.quantity,
+            pnl: tr.pnl,
+            setup: tr.setup,
+            notes: tr.notes,
+            tradeDate: tr.tradeDate,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const wf of parsed.payload.workflows.slice(0, 20)) {
+          await setDoc(doc(db, 'workflows', wf.id), {
+            ownerId: uid,
+            title: wf.title,
+            goal: wf.goal,
+            category: wf.category,
+            steps: wf.steps,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const proj of parsed.payload.projects.slice(0, 20)) {
+          await setDoc(doc(db, 'projects', proj.id), {
+            ownerId: uid,
+            kind: proj.kind,
+            title: proj.title,
+            summary: proj.summary,
+            content: proj.content,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setSaveStatus('synced');
+        setSyncError(null);
+      } catch (err) {
+        console.warn('Partial backup cloud sync:', err);
+        setSaveStatus('offline-saved');
+        setSyncError('Restored on this device. Some items will finish syncing when online.');
+      }
+    } else {
+      setSaveStatus('saved-local');
+    }
+
+    return { ok: true, summary: parsed.summary };
   };
 
   return (
@@ -1379,6 +1635,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         updatePersonalProfile,
         personalizeOpen,
         setPersonalizeOpen,
+        saveStatus,
+        lastSavedLabel,
+        syncError,
+        backupOpen,
+        setBackupOpen,
+        exportBackupJson,
+        importBackupJson,
         user,
         isAdmin,
         authReady,

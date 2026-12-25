@@ -15,15 +15,37 @@ export default defineConfig(() => {
         includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'brivs-icon.jpg'],
         manifest: {
           id: '/',
-          name: 'BRIVS AI — Created by Brivs',
+          name: 'BRIVS AI',
           short_name: 'BRIVS AI',
           description:
-            'Your AI workstation created by Brivs — chat, design visuals, manage ops, and analyze live markets.',
-          theme_color: '#2563eb',
-          background_color: '#020617',
+            'Precision trading workspace and AI analyst grounded in live market data — chat, charts, backtests, research, and media studio.',
+          theme_color: '#0B1120',
+          background_color: '#0B0F17',
           display: 'standalone',
+          orientation: 'portrait-primary',
+          categories: ['finance', 'productivity', 'utilities'],
           start_url: '/',
           scope: '/',
+          shortcuts: [
+            {
+              name: 'New Chat',
+              short_name: 'Chat',
+              url: '/?autostart=1',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Market Workspace',
+              short_name: 'Markets',
+              url: '/?view=trading',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Plans & Usage',
+              short_name: 'Plans',
+              url: '/?view=plans',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',

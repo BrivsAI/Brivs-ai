@@ -118,27 +118,185 @@ export const DEFAULT_WATCHLIST_SYMBOLS = [
   'BTC-USD',
 ];
 
+export interface QuickMarketItem {
+  symbol: string;
+  label: string;
+}
+
+export interface QuickMarketCategory {
+  id: string;
+  label: string;
+  items: QuickMarketItem[];
+}
+
+export const QUICK_MARKET_CATEGORIES: QuickMarketCategory[] = [
+  {
+    id: 'stocks',
+    label: 'Stocks',
+    items: [
+      { symbol: 'NVDA', label: 'Nvidia' },
+      { symbol: 'AAPL', label: 'Apple' },
+      { symbol: 'TSLA', label: 'Tesla' },
+      { symbol: 'MSFT', label: 'Microsoft' },
+    ],
+  },
+  {
+    id: 'etfs',
+    label: 'ETFs',
+    items: [
+      { symbol: 'SPY', label: 'S&P 500' },
+      { symbol: 'QQQ', label: 'Nasdaq 100' },
+      { symbol: 'IWM', label: 'Russell 2000' },
+      { symbol: 'GLD', label: 'Gold ETF' },
+    ],
+  },
+  {
+    id: 'crypto',
+    label: 'Crypto',
+    items: [
+      { symbol: 'BTC-USD', label: 'Bitcoin' },
+      { symbol: 'ETH-USD', label: 'Ethereum' },
+      { symbol: 'SOL-USD', label: 'Solana' },
+      { symbol: 'XRP-USD', label: 'XRP' },
+    ],
+  },
+  {
+    id: 'forex',
+    label: 'Forex',
+    items: [
+      { symbol: 'EURUSD=X', label: 'EUR/USD' },
+      { symbol: 'GBPUSD=X', label: 'GBP/USD' },
+      { symbol: 'USDJPY=X', label: 'USD/JPY' },
+      { symbol: 'AUDUSD=X', label: 'AUD/USD' },
+    ],
+  },
+  {
+    id: 'indices',
+    label: 'Indices',
+    items: [
+      { symbol: '^GSPC', label: 'S&P 500' },
+      { symbol: '^NDX', label: 'Nasdaq' },
+      { symbol: '^DJI', label: 'Dow Jones' },
+      { symbol: '^VIX', label: 'Volatility' },
+    ],
+  },
+  {
+    id: 'futures',
+    label: 'Futures',
+    items: [
+      { symbol: 'GC=F', label: 'Gold' },
+      { symbol: 'CL=F', label: 'Crude Oil' },
+      { symbol: 'ES=F', label: 'E-Mini S&P' },
+      { symbol: 'NQ=F', label: 'E-Mini NQ' },
+    ],
+  },
+];
+
+export type AssetBadgeLabel = 'Crypto' | 'Forex' | 'Index' | 'Futures' | 'Stock / ETF';
+
+export function inferAssetBadge(symbolRaw: string): AssetBadgeLabel {
+  const sym = symbolRaw.trim().toUpperCase();
+  if (sym.startsWith('^') || sym === 'DX-Y.NYB') return 'Index';
+  if (sym.endsWith('=X')) return 'Forex';
+  if (sym.endsWith('=F')) return 'Futures';
+  if (sym.endsWith('-USD') || sym.endsWith('-USDT') || sym.endsWith('-EUR')) return 'Crypto';
+  return 'Stock / ETF';
+}
+
 export function normalizeSymbolInput(raw: string): string {
-  const cleaned = raw.trim().toUpperCase();
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return '';
+  // Allow slash-separated pairs like EUR/USD or BTC/USD
+  const compact = trimmed.replace(/\s+/g, '').replace(/\//g, '');
   const aliases: Record<string, string> = {
+    // Metals & commodities
     XAUUSD: 'GC=F',
     GOLD: 'GC=F',
+    GC: 'GC=F',
     XAGUSD: 'SI=F',
     SILVER: 'SI=F',
+    SI: 'SI=F',
+    COPPER: 'HG=F',
+    HG: 'HG=F',
+    PLATINUM: 'PL=F',
     WTI: 'CL=F',
     OIL: 'CL=F',
+    CRUDE: 'CL=F',
+    CL: 'CL=F',
+    BRENT: 'BZ=F',
+    NATGAS: 'NG=F',
+    NG: 'NG=F',
+    // Index futures
+    ES: 'ES=F',
+    SPX500: 'ES=F',
+    US500: 'ES=F',
+    NQ: 'NQ=F',
+    NAS100: 'NQ=F',
+    US100: 'NQ=F',
+    YM: 'YM=F',
+    US30: 'YM=F',
+    RTY: 'RTY=F',
+    US2000: 'RTY=F',
+    // Major indices
+    SPX: '^GSPC',
+    SP500: '^GSPC',
+    NDX: '^NDX',
+    DJI: '^DJI',
+    DOW: '^DJI',
+    RUT: '^RUT',
+    VIX: '^VIX',
+    FTSE: '^FTSE',
+    DAX: '^GDAXI',
+    NIKKEI: '^N225',
+    N225: '^N225',
+    HSI: '^HSI',
+    DXY: 'DX-Y.NYB',
+    // Major forex pairs
+    EURUSD: 'EURUSD=X',
+    GBPUSD: 'GBPUSD=X',
+    USDJPY: 'USDJPY=X',
+    AUDUSD: 'AUDUSD=X',
+    USDCAD: 'USDCAD=X',
+    USDCHF: 'USDCHF=X',
+    NZDUSD: 'NZDUSD=X',
+    EURGBP: 'EURGBP=X',
+    EURJPY: 'EURJPY=X',
+    GBPJPY: 'GBPJPY=X',
+    EURCHF: 'EURCHF=X',
+    USDMXN: 'USDMXN=X',
+    USDINR: 'USDINR=X',
+    USDCNY: 'USDCNY=X',
+    // Major crypto
     BTC: 'BTC-USD',
     BTCUSD: 'BTC-USD',
     ETH: 'ETH-USD',
     ETHUSD: 'ETH-USD',
     SOL: 'SOL-USD',
     SOLUSD: 'SOL-USD',
-    SPX: '^GSPC',
-    NDX: '^NDX',
-    VIX: '^VIX',
-    DXY: 'DX-Y.NYB',
+    DOGE: 'DOGE-USD',
+    DOGEUSD: 'DOGE-USD',
+    XRP: 'XRP-USD',
+    XRPUSD: 'XRP-USD',
+    ADA: 'ADA-USD',
+    ADAUSD: 'ADA-USD',
+    AVAX: 'AVAX-USD',
+    AVAXUSD: 'AVAX-USD',
+    LINK: 'LINK-USD',
+    LINKUSD: 'LINK-USD',
+    DOT: 'DOT-USD',
+    DOTUSD: 'DOT-USD',
+    MATIC: 'MATIC-USD',
+    MATICUSD: 'MATIC-USD',
+    BNB: 'BNB-USD',
+    BNBUSD: 'BNB-USD',
+    LTC: 'LTC-USD',
+    LTCUSD: 'LTC-USD',
+    SUI: 'SUI-USD',
+    SUIUSD: 'SUI-USD',
+    SHIB: 'SHIB-USD',
+    SHIBUSD: 'SHIB-USD',
   };
-  return aliases[cleaned] ?? cleaned.replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
+  return aliases[compact] ?? trimmed.replace(/[^A-Z0-9.=^-]/g, '').slice(0, 18);
 }
 
 export function clampPeriod(value: number, min: number, max: number, fallback: number): number {
@@ -343,13 +501,47 @@ export function xToIndex(
   return Math.max(0, Math.min(visibleCount - 1, raw));
 }
 
-export function formatChartPrice(price: number): string {
+export function formatChartPrice(price: number, symbol?: string): string {
   if (!Number.isFinite(price)) return '—';
+  if (symbol) {
+    const sym = symbol.trim().toUpperCase();
+    if (sym.endsWith('=X')) {
+      if (sym.includes('JPY')) return price.toFixed(3);
+      return Math.abs(price) < 20 ? price.toFixed(4) : price.toFixed(2);
+    }
+  }
   const abs = Math.abs(price);
   if (abs >= 1000) return price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (abs >= 1) return price.toFixed(2);
   if (abs >= 0.01) return price.toFixed(4);
   return price.toFixed(6);
+}
+
+const CURRENCY_PREFIX_MAP: Record<string, string> = {
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  CAD: 'CA$',
+  AUD: 'A$',
+  CHF: 'CHF ',
+  HKD: 'HK$',
+};
+
+export function formatAssetPrice(price: number, symbol: string, currency?: string): string {
+  if (!Number.isFinite(price)) return '—';
+  const sym = symbol.trim().toUpperCase();
+  const badge = inferAssetBadge(sym);
+  if (badge === 'Forex') {
+    if (sym.includes('JPY')) return price.toFixed(3);
+    return Math.abs(price) < 20 ? price.toFixed(4) : price.toFixed(2);
+  }
+  if (badge === 'Index') {
+    return formatChartPrice(price);
+  }
+  const ccy = (currency || 'USD').toUpperCase();
+  const prefix = CURRENCY_PREFIX_MAP[ccy] ?? (ccy && ccy !== 'USD' ? `${ccy} ` : '$');
+  return `${prefix}${formatChartPrice(price)}`;
 }
 
 export function formatCompactVolume(vol: number): string {

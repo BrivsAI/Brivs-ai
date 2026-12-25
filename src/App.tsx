@@ -5,11 +5,15 @@ import {
   Briefcase,
   Calculator,
   CheckSquare,
+  Cloud,
+  CloudOff,
   CreditCard,
   FileText,
   Globe,
   Hammer,
+  HardDrive,
   Image,
+  Loader2,
   MessageSquare,
   Monitor,
   Moon,
@@ -28,6 +32,7 @@ import { AdminToolbar } from './components/AdminToolbar';
 import { BrivsLogo } from './components/BrivsLogo';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { CommandPalette } from './components/CommandPalette';
+import { DataBackupModal } from './components/DataBackupModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PersonalizeModal } from './components/PersonalizeModal';
@@ -110,6 +115,9 @@ function WorkspaceShell() {
     signIn,
     plan,
     isSyncing,
+    saveStatus,
+    backupOpen,
+    setBackupOpen,
     setPersonalizeOpen,
   } = useWorkspace();
 
@@ -181,7 +189,7 @@ function WorkspaceShell() {
   });
 
   const leftRailContent = (
-    <div className="h-full flex flex-col justify-between p-3 bg-[#F2F1EE] dark:bg-[#0E131D] border-r border-slate-200/75 dark:border-slate-800/75">
+    <div className="h-full flex flex-col justify-between p-3 safe-top safe-bottom bg-[#F2F1EE] dark:bg-[#0E131D] border-r border-slate-200/75 dark:border-slate-800/75">
       <div className="flex flex-col min-h-0 flex-1 space-y-3">
         {/* Brand + Collapse */}
         <div className="flex items-center justify-between px-1.5 pt-0.5">
@@ -339,14 +347,39 @@ function WorkspaceShell() {
 
         <PWAInstallButton />
 
-        <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="truncate">
-            {isSyncing ? 'Syncing…' : user ? user.displayName || user.email : 'Guest'}
-          </span>
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <button
+            type="button"
+            onClick={() => {
+              setBackupOpen(true);
+              setMobileLeftOpen(false);
+            }}
+            className="inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+            title="Data backup & cloud sync"
+          >
+            {isSyncing || saveStatus === 'saving' ? (
+              <Loader2 className="w-3 h-3 shrink-0 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            ) : saveStatus === 'synced' ? (
+              <Cloud className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            ) : saveStatus === 'offline-saved' ? (
+              <CloudOff className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            ) : (
+              <HardDrive className="w-3 h-3 shrink-0 text-slate-400" aria-hidden="true" />
+            )}
+            <span className="truncate">
+              {isSyncing || saveStatus === 'saving'
+                ? 'Syncing…'
+                : saveStatus === 'synced'
+                ? 'Cloud synced'
+                : saveStatus === 'offline-saved'
+                ? 'Saved offline'
+                : 'Saved locally'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => selectView('legal')}
-            className="shrink-0 hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            className="shrink-0 px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
           >
             Legal
           </button>
@@ -496,7 +529,7 @@ function WorkspaceShell() {
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header
-          className={`h-[3.25rem] bg-[#FAF9F7]/90 dark:bg-[#0B0F17]/90 backdrop-blur-xs px-4 md:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 ${
+          className={`min-h-[3.25rem] safe-top bg-[#FAF9F7]/90 dark:bg-[#0B0F17]/90 backdrop-blur-xs px-4 md:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 ${
             isChatView ? '' : 'border-b border-slate-200/70 dark:border-slate-800/70'
           }`}
         >
@@ -617,6 +650,7 @@ function WorkspaceShell() {
       )}
 
       <PersonalizeModal />
+      <DataBackupModal open={backupOpen} onClose={() => setBackupOpen(false)} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <UpdatesFeedbackModal open={updatesOpen} onClose={() => setUpdatesOpen(false)} />
       <OfflineIndicator />

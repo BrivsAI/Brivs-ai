@@ -35,6 +35,7 @@ import {
   type VideoStoryboard,
 } from '../utils/motionVideo';
 import { BrivsLogo } from './BrivsLogo';
+import { LiveMarketPulse } from './LiveMarketPulse';
 import { MarkdownContent } from './MarkdownContent';
 
 type ComposerMode = 'chat' | 'image' | 'video';
@@ -1324,8 +1325,8 @@ export function ChatWorkspace() {
 
       {!hasMessages ? (
         /* Spacious Big-Screen Empty State */
-        <div className="flex-1 flex flex-col items-center justify-center px-4 md:px-10 pb-12 overflow-y-auto">
-          <div className="w-full max-w-4xl space-y-7">
+        <div className="flex-1 flex flex-col items-center px-4 md:px-10 py-6 sm:py-8 overflow-y-auto">
+          <div className="w-full max-w-4xl my-auto space-y-6 sm:space-y-7">
             <div className="text-center space-y-2.5">
               <div className="inline-flex items-center justify-center mb-1">
                 <BrivsLogo className="w-9 h-9" />
@@ -1357,6 +1358,11 @@ export function ChatWorkspace() {
                 </button>
               ))}
             </div>
+
+            <LiveMarketPulse
+              onAskTicker={(prompt) => void sendMessage(prompt, undefined, 'chat')}
+              onOpenMarkets={() => setActiveView('trading')}
+            />
 
             {errorMsg && (
               <div

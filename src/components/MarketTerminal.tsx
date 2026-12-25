@@ -36,10 +36,13 @@ import {
   clampViewport,
   computeChartSeries,
   DEFAULT_INDICATOR_SETTINGS,
+  formatAssetPrice,
   formatChartPrice,
   formatCompactVolume,
+  inferAssetBadge,
   loadTerminalState,
   normalizeSymbolInput,
+  QUICK_MARKET_CATEGORIES,
   saveTerminalState,
   TIMEFRAME_PRESETS,
   zoomViewportAtIndex,
@@ -154,6 +157,11 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
   const [quotaInfo, setQuotaInfo] = useState<{ used: number; limit: number; remaining: number } | null>(null);
   const [limitPrompt, setLimitPrompt] = useState<{ title: string; detail: string; upgradeTier?: PaidPlanTier | null } | null>(null);
   const [staleAsOf, setStaleAsOf] = useState<string | null>(null);
+  const [isLivePolling, setIsLivePolling] = useState(true);
+  const [isRefreshingLive, setIsRefreshingLive] = useState(false);
+  const [lastTickAt, setLastTickAt] = useState<number | null>(null);
+  const candlesLengthRef = useRef(0);
+  const isFetchingRef = useRef(false);
   const [trackStats, setTrackStats] = useState<{
     totalLogged: number;
     scoredDirectional: number;
@@ -204,15 +212,22 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
     setSaveStamp(`Saved ${t}`);
   }, [watchlist, activeSymbol, timeframeId, chartStyle, indicators, drawingsBySymbol, aiPanelOpen, watchlistOpen]);
 
-  // Fetch OHLCV chart data
+  // Fetch OHLCV chart data (supports silent background live ticks preserving zoom/pan)
   const fetchChartData = useCallback(
-    async (symbolRaw: string, presetId: ChartPresetId) => {
+    async (symbolRaw: string, presetId: ChartPresetId, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
       const symbol = normalizeSymbolInput(symbolRaw);
       if (!symbol) return;
+      if (silent && isFetchingRef.current) return;
       const preset = TIMEFRAME_PRESETS.find((p) => p.id === presetId) ?? TIMEFRAME_PRESETS[3];
-      setIsLoadingChart(true);
-      setChartError(null);
-      setHoveredInfo(null);
+      isFetchingRef.current = true;
+      if (silent) {
+        setIsRefreshingLive(true);
+      } else {
+        setIsLoadingChart(true);
+        setChartError(null);
+        setHoveredInfo(null);
+      }
       try {
         const res = await fetch(
           `/api/market/chart?symbol=${encodeURIComponent(symbol)}&range=${encodeURIComponent(preset.range)}&interval=${encodeURIComponent(preset.interval)}`
@@ -225,6 +240,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           regularMarketPrice?: number;
           regularMarketChangePercent?: number;
           candles?: MarketCandle[];
+          fetchedAt?: string;
           stale?: boolean;
           staleAsOf?: string;
           error?: string;
@@ -233,39 +249,70 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           throw new Error(data.error || `Could not load ${symbol} (${preset.label}).`);
         }
         const resolvedSym = data.symbol || symbol;
+        const nextCandles = data.candles;
+        const prevLen = candlesLengthRef.current;
+        candlesLengthRef.current = nextCandles.length;
         setActiveSymbol(resolvedSym);
-        setSearchQuery(resolvedSym);
+        if (!silent) {
+          setSearchQuery(resolvedSym);
+        }
         setShortName(data.shortName || resolvedSym);
         setStaleAsOf(data.stale ? data.staleAsOf || 'cached' : null);
+        setLastTickAt(data.fetchedAt ? Date.parse(data.fetchedAt) || Date.now() : Date.now());
         setLiveMeta({
-          price: data.regularMarketPrice ?? data.candles[data.candles.length - 1].close,
+          price: data.regularMarketPrice ?? nextCandles[nextCandles.length - 1].close,
           changePct: data.regularMarketChangePercent ?? 0,
           currency: data.currency || 'USD',
           exchange: data.exchangeName || '',
         });
-        setCandles(data.candles);
-        setViewport(clampViewport(data.candles.length, Math.max(0, data.candles.length - 95), Math.min(95, data.candles.length)));
+        setCandles(nextCandles);
+        if (silent) {
+          setViewport((prev) => {
+            const anchoredRight = prevLen === 0 || prev.startIndex + prev.visibleCount >= prevLen - 1;
+            const targetStart = anchoredRight
+              ? Math.max(0, nextCandles.length - prev.visibleCount)
+              : prev.startIndex;
+            return clampViewport(nextCandles.length, targetStart, prev.visibleCount);
+          });
+        } else {
+          setViewport(
+            clampViewport(
+              nextCandles.length,
+              Math.max(0, nextCandles.length - 95),
+              Math.min(95, nextCandles.length)
+            )
+          );
+        }
 
-        const summary = analyzeMarketData(data.candles, `${resolvedSym} · ${preset.label}`);
+        const summary = analyzeMarketData(nextCandles, `${resolvedSym} · ${preset.label}`);
         onSummaryChange?.(summary, resolvedSym);
-        void fetch(`/api/market/track-record?symbol=${encodeURIComponent(resolvedSym)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
-            if (tr && typeof tr.totalLogged === 'number') {
-              setTrackStats({
-                totalLogged: tr.totalLogged,
-                scoredDirectional: tr.scoredDirectional ?? 0,
-                hits: tr.hits ?? 0,
-                misses: tr.misses ?? 0,
-                hitRatePct: tr.hitRatePct ?? null,
-              });
-            }
-          })
-          .catch(() => {});
+        if (!silent) {
+          void fetch(`/api/market/track-record?symbol=${encodeURIComponent(resolvedSym)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
+              if (tr && typeof tr.totalLogged === 'number') {
+                setTrackStats({
+                  totalLogged: tr.totalLogged,
+                  scoredDirectional: tr.scoredDirectional ?? 0,
+                  hits: tr.hits ?? 0,
+                  misses: tr.misses ?? 0,
+                  hitRatePct: tr.hitRatePct ?? null,
+                });
+              }
+            })
+            .catch(() => {});
+        }
       } catch (err) {
-        setChartError(err instanceof Error ? err.message : 'Market data unavailable right now.');
+        if (!silent) {
+          setChartError(err instanceof Error ? err.message : 'Market data unavailable right now.');
+        }
       } finally {
-        setIsLoadingChart(false);
+        isFetchingRef.current = false;
+        if (silent) {
+          setIsRefreshingLive(false);
+        } else {
+          setIsLoadingChart(false);
+        }
       }
     },
     [onSummaryChange]
@@ -336,6 +383,28 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
     void refreshWatchlist(watchlist);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live auto-refresh polling (intraday 25s, daily+ 45s; pauses when tab hidden or user pauses)
+  useEffect(() => {
+    if (!isLivePolling || !activeSymbol || activeSymbol === 'SAMPLE') return;
+    const isIntraday = timeframeId === '5m' || timeframeId === '15m' || timeframeId === '1H';
+    const intervalMs = isIntraday ? 25_000 : 45_000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchChartData(activeSymbol, timeframeId, { silent: true });
+      }
+    }, intervalMs);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchChartData(activeSymbol, timeframeId, { silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeSymbol, fetchChartData, isLivePolling, timeframeId]);
 
   // Debounced live symbol search
   useEffect(() => {
@@ -514,14 +583,14 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
         id: `auto_sup_${Date.now()}_${i}`,
         type: 'hline' as const,
         price: p,
-        label: `Support $${formatChartPrice(p)}`,
+        label: `Support ${formatAssetPrice(p, activeSymbol, liveMeta?.currency)}`,
         color: '#16a34a',
       })),
       ...resistances.map((p, i) => ({
         id: `auto_res_${Date.now()}_${i}`,
         type: 'hline' as const,
         price: p,
-        label: `Resist $${formatChartPrice(p)}`,
+        label: `Resist ${formatAssetPrice(p, activeSymbol, liveMeta?.currency)}`,
         color: '#dc2626',
       })),
     ];
@@ -848,15 +917,15 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
   return (
     <div ref={rootRef} className={containerClass} data-testid="market-terminal-root">
       {/* TERMINAL TOP TOOLBAR */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-w-0">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-w-0">
         {/* Left: Symbol search + price readout + watchlist toggle */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
+        <div className="order-1 flex items-center gap-1.5 sm:gap-2 min-w-0 w-full sm:w-auto sm:flex-1 flex-wrap">
           <button
             type="button"
             onClick={() => setWatchlistOpen((v) => !v)}
             aria-label={watchlistOpen ? 'Hide watchlist' : 'Show watchlist'}
             title={watchlistOpen ? 'Hide watchlist' : 'Show watchlist'}
-            className={`p-2 rounded-lg border transition-colors shrink-0 ${
+            className={`hidden lg:inline-flex p-2 rounded-lg border transition-colors shrink-0 ${
               watchlistOpen
                 ? 'border-blue-600/30 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
                 : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -866,7 +935,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           </button>
 
           {/* Debounced Symbol Search */}
-          <div ref={searchWrapRef} className="relative">
+          <div ref={searchWrapRef} className="relative flex-1 sm:flex-none min-w-0">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -883,42 +952,107 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                   setSearchQuery(e.target.value.toUpperCase());
                   setSearchOpen(true);
                 }}
-                placeholder="Symbol..."
+                placeholder="Any ticker, FX, crypto..."
                 aria-label="Search market symbol"
-                className="w-24 sm:w-32 bg-transparent text-sm font-mono font-semibold uppercase text-slate-900 dark:text-slate-100 focus:outline-none"
+                className="w-28 sm:w-36 bg-transparent text-sm font-mono font-semibold uppercase text-slate-900 dark:text-slate-100 placeholder:text-[11px] placeholder:font-sans placeholder:font-normal placeholder:normal-case focus:outline-none"
               />
               {isSearching && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" aria-hidden="true" />}
             </form>
 
-            {searchOpen && (searchResults.length > 0 || isSearching) && (
-              <div className="absolute left-0 top-full mt-1 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg z-40 overflow-hidden">
-                {searchResults.length === 0 ? (
-                  <div className="px-3 py-2.5 text-xs text-slate-500">Searching markets...</div>
-                ) : (
-                  <ul className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {searchResults.map((r) => (
-                      <li key={r.symbol}>
+            {searchOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-[20rem] sm:w-[23rem] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-40 overflow-hidden">
+                {(() => {
+                  const trimmed = searchQuery.trim();
+                  const normalizedTyped = normalizeSymbolInput(trimmed);
+                  const showBrowse = !trimmed || normalizedTyped === activeSymbol.toUpperCase();
+                  if (showBrowse) {
+                    return (
+                      <div className="p-3 space-y-2.5 max-h-80 overflow-y-auto">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                            Explore global markets
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            Type any ticker worldwide
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {QUICK_MARKET_CATEGORIES.map((cat) => (
+                            <div key={cat.id} className="space-y-1">
+                              <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                                {cat.label}
+                              </p>
+                              <div className="grid grid-cols-2 gap-1">
+                                {cat.items.map((item) => (
+                                  <button
+                                    key={item.symbol}
+                                    type="button"
+                                    onClick={() => handleSelectSymbol(item.symbol)}
+                                    className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-left transition-colors"
+                                  >
+                                    <span className="text-[11px] font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                      {item.symbol}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400 truncate">
+                                      {item.label}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      {isSearching && searchResults.length === 0 ? (
+                        <div className="px-3 py-2.5 text-xs text-slate-500">Searching markets...</div>
+                      ) : searchResults.length > 0 ? (
+                        <ul className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                          {searchResults.map((r) => (
+                            <li key={r.symbol}>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectSymbol(r.symbol)}
+                                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                    {r.symbol}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {r.name}
+                                  </p>
+                                </div>
+                                <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                                  {r.type} · {r.exchange}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <div className="px-3 py-2 text-xs text-slate-500">
+                          No autocomplete matches — you can still open it directly.
+                        </div>
+                      )}
+                      {normalizedTyped && (
                         <button
                           type="button"
-                          onClick={() => handleSelectSymbol(r.symbol)}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                          onClick={() => handleSelectSymbol(normalizedTyped)}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 transition-colors"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100">
-                              {r.symbol}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {r.name}
-                            </p>
-                          </div>
-                          <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
-                            {r.type} · {r.exchange}
+                          <span className="truncate">
+                            Open <span className="font-mono font-semibold">{normalizedTyped}</span> directly
                           </span>
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -944,7 +1078,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           {liveMeta && (
             <div className="hidden sm:flex items-baseline gap-2 pl-1 min-w-0">
               <span className="text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                ${formatChartPrice(liveMeta.price)}
+                {formatAssetPrice(liveMeta.price, activeSymbol, liveMeta.currency)}
               </span>
               <span
                 className={`text-xs font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -972,7 +1106,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
         </div>
 
         {/* Middle: Timeframes + Candles/Line + Indicators + Drawing tools */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="order-3 w-full pt-1.5 border-t border-slate-100 dark:border-slate-800/70 flex flex-wrap items-center gap-1.5">
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
             {TIMEFRAME_PRESETS.map((tf) => (
               <button
@@ -1388,50 +1522,98 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           </div>
         </div>
 
-        {/* Right: AI Toggle + Fullscreen + Mobile Expand */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMobileLandscape((v) => !v)}
-            className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0"
-            aria-label="Toggle full-bleed mobile view"
-          >
-            <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{mobileLandscape ? 'Exit' : 'Expand'}</span>
-          </button>
+        {/* Right: Live status + AI Toggle + Fullscreen + Mobile Expand */}
+        <div className="order-2 flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto shrink-0">
+          {activeSymbol !== 'SAMPLE' && (
+            <div className="inline-flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsLivePolling((v) => !v)}
+                aria-label={isLivePolling ? 'Pause live chart updates' : 'Resume live chart updates'}
+                title={
+                  isLivePolling
+                    ? `Live auto-refresh active${lastTickAt ? ` · Last updated ${new Date(lastTickAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}`
+                    : 'Live auto-refresh paused — click to resume'
+                }
+                className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isLivePolling
+                    ? staleAsOf
+                      ? 'border-amber-300/70 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                      : 'border-emerald-300/60 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isLivePolling
+                      ? staleAsOf
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500 animate-pulse'
+                      : 'bg-slate-400'
+                  }`}
+                />
+                <span>{isLivePolling ? (staleAsOf ? 'Cached' : 'Live') : 'Paused'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void fetchChartData(activeSymbol, timeframeId, { silent: true })}
+                disabled={isRefreshingLive || isLoadingChart}
+                aria-label="Refresh chart quote now"
+                title="Refresh quote now"
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshingLive ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setAiPanelOpen((v) => !v)}
-            aria-label={aiPanelOpen ? 'Collapse AI panel' : 'Expand AI panel'}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              aiPanelOpen
-                ? 'border-blue-600/30 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
-                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">{aiPanelOpen ? 'Hide AI' : 'AI Analyst'}</span>
-          </button>
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileLandscape((v) => !v)}
+              className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0"
+              aria-label="Toggle full-bleed mobile view"
+            >
+              <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{mobileLandscape ? 'Exit' : 'Expand'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
-          >
-            {isFullscreen ? (
-              <>
-                <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Exit Fullscreen</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Fullscreen</span>
-              </>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setAiPanelOpen((v) => !v)}
+              aria-label={aiPanelOpen ? 'Collapse AI panel' : 'Expand AI panel'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                aiPanelOpen
+                  ? 'border-blue-600/30 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">{aiPanelOpen ? 'Hide AI' : 'AI Analyst'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Exit Fullscreen</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Fullscreen</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1510,7 +1692,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                         {sym}
                       </p>
                       <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {quote?.price != null ? `$${formatChartPrice(quote.price)}` : '—'}
+                        {quote?.price != null ? formatAssetPrice(quote.price, sym) : '—'}
                       </p>
                     </button>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1568,16 +1750,24 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
               <span className="font-semibold text-slate-900 dark:text-slate-100">
                 {activeSymbol} · {activePreset.label}
               </span>
+              <span className="text-[10px] font-sans font-medium text-slate-400 dark:text-slate-500">
+                {inferAssetBadge(activeSymbol)}
+              </span>
+              {lastTickAt && activeSymbol !== 'SAMPLE' && (
+                <span className="hidden md:inline text-[10px] font-sans text-slate-400 dark:text-slate-500">
+                  Updated {new Date(lastTickAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                </span>
+              )}
               {activeBar && (
                 <>
                   <span>
-                    O <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.open)}</strong>
+                    O <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.open, activeSymbol)}</strong>
                   </span>
                   <span>
-                    H <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.high)}</strong>
+                    H <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.high, activeSymbol)}</strong>
                   </span>
                   <span>
-                    L <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.low)}</strong>
+                    L <strong className="text-slate-800 dark:text-slate-200">{formatChartPrice(activeBar.low, activeSymbol)}</strong>
                   </span>
                   <span>
                     C{' '}
@@ -1588,7 +1778,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                           : 'text-red-600 dark:text-red-400'
                       }
                     >
-                      {formatChartPrice(activeBar.close)}
+                      {formatChartPrice(activeBar.close, activeSymbol)}
                     </strong>
                   </span>
                   <span className="hidden sm:inline">
@@ -1601,17 +1791,17 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
               {indicators.showSma1 && computedSeries.sma1[activeBarIdx] != null && (
                 <span className="text-amber-600 dark:text-amber-400">
-                  SMA{indicators.sma1Period} {formatChartPrice(computedSeries.sma1[activeBarIdx]!)}
+                  SMA{indicators.sma1Period} {formatChartPrice(computedSeries.sma1[activeBarIdx]!, activeSymbol)}
                 </span>
               )}
               {indicators.showSma2 && computedSeries.sma2[activeBarIdx] != null && (
                 <span className="text-sky-600 dark:text-sky-400">
-                  SMA{indicators.sma2Period} {formatChartPrice(computedSeries.sma2[activeBarIdx]!)}
+                  SMA{indicators.sma2Period} {formatChartPrice(computedSeries.sma2[activeBarIdx]!, activeSymbol)}
                 </span>
               )}
               {indicators.showEma1 && computedSeries.ema1[activeBarIdx] != null && (
                 <span className="text-purple-600 dark:text-purple-400">
-                  EMA{indicators.ema1Period} {formatChartPrice(computedSeries.ema1[activeBarIdx]!)}
+                  EMA{indicators.ema1Period} {formatChartPrice(computedSeries.ema1[activeBarIdx]!, activeSymbol)}
                 </span>
               )}
               {indicators.showRsi && computedSeries.rsi[activeBarIdx] != null && (
@@ -1679,6 +1869,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
               onHoverBar={setHoveredInfo}
               isDark={isDark}
               timeframeId={timeframeId}
+              symbol={activeSymbol}
+              currency={liveMeta?.currency}
             />
           </div>
 

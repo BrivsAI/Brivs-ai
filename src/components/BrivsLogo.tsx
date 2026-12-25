@@ -1,6 +1,13 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 export function BrivsLogo({ className = 'w-7 h-7' }: { className?: string }) {
+  const uid = useId().replace(/:/g, '');
+  const bgId = `brivs-v3-bg-${uid}`;
+  const auraId = `brivs-v3-aura-${uid}`;
+  const edgeId = `brivs-v3-edge-${uid}`;
+  const wingId = `brivs-v3-wing-${uid}`;
+  const bladeId = `brivs-v3-blade-${uid}`;
+
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -10,39 +17,62 @@ export function BrivsLogo({ className = 'w-7 h-7' }: { className?: string }) {
       className={className}
     >
       <defs>
-        <linearGradient id="brivs-logo-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0f172a" />
-          <stop offset="55%" stopColor="#172554" />
-          <stop offset="100%" stopColor="#1d4ed8" />
+        <linearGradient id={bgId} x1="6" y1="2" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#141C2E" />
+          <stop offset="55%" stopColor="#090D16" />
+          <stop offset="100%" stopColor="#04070D" />
         </linearGradient>
-        <linearGradient id="brivs-logo-facet" x1="18" y1="12" x2="48" y2="52" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="65%" stopColor="#dbeafe" />
-          <stop offset="100%" stopColor="#60a5fa" />
+        <radialGradient id={auraId} cx="0.62" cy="0.32" r="0.68">
+          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.22" />
+          <stop offset="55%" stopColor="#2563EB" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#090D16" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={edgeId} x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.3" />
+          <stop offset="42%" stopColor="#38BDF8" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#1E293B" stopOpacity="0.5" />
         </linearGradient>
-        <linearGradient id="brivs-logo-spark" x1="32" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38bdf8" />
-          <stop offset="100%" stopColor="#2563eb" />
+        <linearGradient id={wingId} x1="12" y1="14" x2="38" y2="48" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#CBD5E1" />
+        </linearGradient>
+        <linearGradient id={bladeId} x1="22" y1="46" x2="52" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1D4ED8" />
+          <stop offset="52%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#38BDF8" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#brivs-logo-bg)" />
+
+      {/* Deep obsidian squircle tile */}
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${bgId})`} />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${auraId})`} />
       <rect
         x="2.75"
         y="2.75"
         width="58.5"
         height="58.5"
         rx="15.25"
-        stroke="#60a5fa"
-        strokeOpacity="0.35"
-        strokeWidth="1.5"
+        stroke={`url(#${edgeId})`}
+        strokeWidth="1.15"
       />
+
+      {/* Primary left sculptural chevron wing (precision & stability) */}
       <path
-        d="M19 15H35.5C41.8 15 46 18.7 46 24C46 27.6 43.9 30.3 40.8 31.6C44.7 32.8 47.2 36 47.2 40.3C47.2 46.1 42.5 49.5 35.8 49.5H19V15ZM26.5 28.8H34.4C37.2 28.8 38.8 27.4 38.8 25.1C38.8 22.8 37.2 21.4 34.4 21.4H26.5V28.8ZM26.5 43.1H35.1C38.2 43.1 40 41.6 40 39.1C40 36.6 38.2 35.1 35.1 35.1H26.5V43.1Z"
-        fill="url(#brivs-logo-facet)"
+        d="M15 39.5L31.5 13.5H39.8L23.3 39.5L28.8 48.2H20.5L15 39.5Z"
+        fill={`url(#${wingId})`}
       />
+
+      {/* Interlocking ascending vector blade (signal momentum & edge) */}
       <path
-        d="M49 12L50.4 15.6L54 17L50.4 18.4L49 22L47.6 18.4L44 17L47.6 15.6L49 12Z"
-        fill="url(#brivs-logo-spark)"
+        d="M27.6 50.5L44.2 24.4L38.7 15.8H47L52.5 24.4L35.9 50.5H27.6Z"
+        fill={`url(#${bladeId})`}
+      />
+
+      {/* Crisp inner diamond glint representing market focus / aperture */}
+      <path
+        d="M32 28.4L35.6 32L32 35.6L28.4 32L32 28.4Z"
+        fill="#E0F2FE"
+        fillOpacity="0.92"
       />
     </svg>
   );

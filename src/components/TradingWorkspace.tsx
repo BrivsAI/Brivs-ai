@@ -633,7 +633,29 @@ function EquityCurveSvg({
 export function TradingWorkspace() {
   const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage } = useWorkspace();
 
+  const [experienceMode, setExperienceMode] = useState<'simple' | 'pro'>(() => {
+    try {
+      const saved = localStorage.getItem('brivs_trading_mode_v1');
+      return saved === 'pro' ? 'pro' : 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
   const [tab, setTab] = useState<TradingTab>('analyzer');
+
+  const handleSetExperienceMode = useCallback((next: 'simple' | 'pro') => {
+    setExperienceMode(next);
+    try {
+      localStorage.setItem('brivs_trading_mode_v1', next);
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (next === 'simple') {
+      setTab((prev) =>
+        prev === 'analyzer' || prev === 'scanner' || prev === 'journal' ? prev : 'analyzer'
+      );
+    }
+  }, []);
 
   // Tab 1: Analyzer + Live Market Lookup + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
@@ -1342,7 +1364,7 @@ export function TradingWorkspace() {
     }
   };
 
-  const TABS: Array<{ id: TradingTab; label: string }> = [
+  const ALL_TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Market Terminal' },
     { id: 'playbook', label: 'AI Playbook & Signals' },
     { id: 'scanner', label: 'Live Scanner' },
@@ -1354,6 +1376,13 @@ export function TradingWorkspace() {
     { id: 'watchlist', label: 'Watchlist & Plan' },
   ];
 
+  const SIMPLE_TABS: Array<{ id: TradingTab; label: string }> = [
+    { id: 'analyzer', label: 'Chart & AI' },
+    { id: 'scanner', label: 'Scanner' },
+    { id: 'journal', label: 'Journal' },
+  ];
+
+  const visibleTabs = experienceMode === 'simple' ? SIMPLE_TABS : ALL_TABS;
   const isTerminalTab = tab === 'analyzer';
 
   return (
@@ -1373,27 +1402,69 @@ export function TradingWorkspace() {
               Market Workspace
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              Flagship interactive charting terminal, structured AI chart analyst, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.
+              {experienceMode === 'simple'
+                ? 'Live global charts, quick market scanning, and trade notes. Switch to Pro anytime for backtesting, options, and risk models.'
+                : 'Flagship interactive charting terminal, structured AI chart analyst, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.'}
             </p>
           </div>
         )}
 
-        {/* 9-Tab Segmented Workspace Switch */}
-        <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                tab === t.id
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
+        {/* Workspace Switch + Simple / Pro Experience Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2 max-w-full">
+          <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full min-w-0">
+            {visibleTabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  tab === t.id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {experienceMode === 'simple' && (
+              <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
+                3 core views · switch to Pro for 9 desks
+              </span>
+            )}
+            <div
+              role="group"
+              aria-label="Workspace complexity"
+              className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
             >
-              {t.label}
-            </button>
-          ))}
+              <button
+                type="button"
+                onClick={() => handleSetExperienceMode('simple')}
+                aria-pressed={experienceMode === 'simple'}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  experienceMode === 'simple'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Simple
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetExperienceMode('pro')}
+                aria-pressed={experienceMode === 'pro'}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  experienceMode === 'pro'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Pro
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1447,7 +1518,10 @@ export function TradingWorkspace() {
                 <>
                   <button
                     type="button"
-                    onClick={() => setTab('playbook')}
+                    onClick={() => {
+                      handleSetExperienceMode('pro');
+                      setTab('playbook');
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
                   >
                     <Target className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1455,7 +1529,10 @@ export function TradingWorkspace() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleLoadPlaybookIntoRisk}
+                    onClick={() => {
+                      handleSetExperienceMode('pro');
+                      handleLoadPlaybookIntoRisk();
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                   >
                     <Shield className="w-3.5 h-3.5" aria-hidden="true" />

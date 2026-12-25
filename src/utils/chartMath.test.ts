@@ -7,10 +7,13 @@ import {
   clampViewport,
   computeChartSeries,
   DEFAULT_INDICATOR_SETTINGS,
+  formatAssetPrice,
   indexToX,
+  inferAssetBadge,
   normalizeSymbolInput,
   parseTerminalState,
   priceToY,
+  QUICK_MARKET_CATEGORIES,
   sanitizeIndicatorSettings,
   xToIndex,
   yToPrice,
@@ -24,8 +27,33 @@ test('normalizeSymbolInput maps trading aliases to Yahoo symbols', () => {
   assert.equal(normalizeSymbolInput('xauusd'), 'GC=F');
   assert.equal(normalizeSymbolInput('GOLD'), 'GC=F');
   assert.equal(normalizeSymbolInput('btc'), 'BTC-USD');
+  assert.equal(normalizeSymbolInput('doge'), 'DOGE-USD');
+  assert.equal(normalizeSymbolInput('xrp/usd'), 'XRP-USD');
+  assert.equal(normalizeSymbolInput('eurusd'), 'EURUSD=X');
+  assert.equal(normalizeSymbolInput('EUR/USD'), 'EURUSD=X');
+  assert.equal(normalizeSymbolInput('usdjpy'), 'USDJPY=X');
+  assert.equal(normalizeSymbolInput('es'), 'ES=F');
+  assert.equal(normalizeSymbolInput('nq'), 'NQ=F');
+  assert.equal(normalizeSymbolInput('ng'), 'NG=F');
   assert.equal(normalizeSymbolInput('spx'), '^GSPC');
+  assert.equal(normalizeSymbolInput('dow'), '^DJI');
+  assert.equal(normalizeSymbolInput('SAP.DE'), 'SAP.DE');
   assert.equal(normalizeSymbolInput('nvda'), 'NVDA');
+});
+
+test('inferAssetBadge, formatAssetPrice, and QUICK_MARKET_CATEGORIES cover global assets', () => {
+  assert.equal(inferAssetBadge('SPY'), 'Stock / ETF');
+  assert.equal(inferAssetBadge('BTC-USD'), 'Crypto');
+  assert.equal(inferAssetBadge('EURUSD=X'), 'Forex');
+  assert.equal(inferAssetBadge('^GSPC'), 'Index');
+  assert.equal(inferAssetBadge('GC=F'), 'Futures');
+
+  assert.equal(formatAssetPrice(1.08426, 'EURUSD=X'), '1.0843');
+  assert.equal(formatAssetPrice(154.3219, 'USDJPY=X'), '154.322');
+  assert.equal(formatAssetPrice(5892.45, '^GSPC'), '5,892.45');
+  assert.equal(formatAssetPrice(142.5, 'NVDA', 'USD'), '$142.50');
+  assert.equal(formatAssetPrice(210.2, 'SAP.DE', 'EUR'), '€210.20');
+  assert.ok(QUICK_MARKET_CATEGORIES.length >= 6);
 });
 
 test('sanitizeIndicatorSettings enforces valid MACD fast/slow order and clamps periods', () => {
