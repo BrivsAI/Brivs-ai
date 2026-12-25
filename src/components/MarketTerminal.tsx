@@ -102,9 +102,9 @@ interface MarketTerminalProps {
 }
 
 export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }: MarketTerminalProps) {
-  const { theme, incrementUsage, plan, analysesUsed, setActiveView } = useWorkspace();
+  const { theme, incrementUsage, plan, serverTier, isAdmin, user, analysesUsed, setActiveView } = useWorkspace();
   const isDark = theme === 'dark';
-  const planKey = normalizePlanKey(plan);
+  const planKey = isAdmin ? 'Admin' : normalizePlanKey(serverTier !== 'Guest' ? serverTier : plan);
   const planCfg = getPlanConfig(planKey);
 
   const initial = useMemo(() => loadTerminalState(), []);
@@ -332,23 +332,45 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
     } else {
       void fetchChartData(activeSymbol, timeframeId);
     }
-    // Load live quota snapshot
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Refresh live quota snapshot whenever auth state, admin role, or plan changes
+  useEffect(() => {
+    if (isAdmin || serverTier === 'Admin') {
+      setQuotaInfo(null);
+      setLimitPrompt(null);
+      return;
+    }
+    let cancelled = false;
     void authFetch('/api/billing/me')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { analysesUsed?: number; monthlyAnalyses?: number; analysesRemaining?: number } | null) => {
-        if (d && typeof d.monthlyAnalyses === 'number') {
+      .then((d: { isAdmin?: boolean; analysesUsed?: number; monthlyAnalyses?: number; analysesRemaining?: number | null } | null) => {
+        if (cancelled || !d) return;
+        if (d.isAdmin) {
+          setQuotaInfo(null);
+          setLimitPrompt(null);
+          return;
+        }
+        if (typeof d.monthlyAnalyses === 'number') {
           setQuotaInfo({
             used: d.analysesUsed ?? 0,
             limit: d.monthlyAnalyses,
-            remaining: d.analysesRemaining ?? Math.max(0, d.monthlyAnalyses - (d.analysesUsed ?? 0)),
+            remaining:
+              typeof d.analysesRemaining === 'number'
+                ? d.analysesRemaining
+                : Math.max(0, d.monthlyAnalyses - (d.analysesUsed ?? 0)),
           });
+          setLimitPrompt(null);
         }
       })
       .catch(() => {
         // Fallback to local context count
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, isAdmin, serverTier, plan]);
 
   // Refresh watchlist quotes via existing /api/market/scanner
   const refreshWatchlist = useCallback(async (symbolsToLoad?: string[]) => {
@@ -1902,7 +1924,11 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                   <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                     Chart Analyst
                   </h2>
-                  {planKey !== 'Admin' && (
+                  {isAdmin || planKey === 'Admin' ? (
+                    <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                      Admin · Unlimited
+                    </span>
+                  ) : (
                     <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                       {quotaInfo
                         ? `${quotaInfo.remaining} of ${quotaInfo.limit} left`
@@ -2132,7 +2158,11 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                 <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                   Chart Analyst · {activeSymbol} {activePreset.label}
                 </span>
-                {planKey !== 'Admin' && (
+                {isAdmin || planKey === 'Admin' ? (
+                  <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400 shrink-0">
+                    Admin
+                  </span>
+                ) : (
                   <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                     {quotaInfo
                       ? `${quotaInfo.remaining}/${quotaInfo.limit} left`

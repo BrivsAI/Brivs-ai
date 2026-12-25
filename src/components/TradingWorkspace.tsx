@@ -631,17 +631,34 @@ function EquityCurveSvg({
 }
 
 export function TradingWorkspace() {
-  const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage } = useWorkspace();
+  const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage, isAdmin, plan, subscriptionStatus } = useWorkspace();
+
+  const hasFullSuiteEntitlement =
+    isAdmin || (subscriptionStatus === 'active' && (plan === 'Pro' || plan === 'Ultimate'));
 
   const [experienceMode, setExperienceMode] = useState<'simple' | 'pro'>(() => {
     try {
       const saved = localStorage.getItem('brivs_trading_mode_v1');
-      return saved === 'pro' ? 'pro' : 'simple';
+      if (saved === 'pro' || saved === 'simple') return saved;
     } catch {
-      return 'simple';
+      // Ignore storage errors
     }
+    return hasFullSuiteEntitlement ? 'pro' : 'simple';
   });
   const [tab, setTab] = useState<TradingTab>('analyzer');
+
+  // Auto-open all 9 Pro desks for Admin or active Pro/Ultimate buyers unless they explicitly chose Simple
+  useEffect(() => {
+    if (!hasFullSuiteEntitlement) return;
+    try {
+      const saved = localStorage.getItem('brivs_trading_mode_v1');
+      if (saved !== 'simple') {
+        setExperienceMode('pro');
+      }
+    } catch {
+      setExperienceMode('pro');
+    }
+  }, [hasFullSuiteEntitlement]);
 
   const handleSetExperienceMode = useCallback((next: 'simple' | 'pro') => {
     setExperienceMode(next);

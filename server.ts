@@ -86,6 +86,7 @@ import {
   createStripeCheckoutSession,
   createStripePortalSession,
   fetchStripeActiveSubscriptions,
+  fetchStripeSubscriptionForUser,
   getStripeConfigStatus,
   mapStripePriceToPlan,
   reconcileSubscriptions,
@@ -142,6 +143,69 @@ interface AccessGuardContext {
   usedAnalyses: number;
 }
 
+const stripeLookupCooldown = new Map<string, number>();
+
+async function resolveStripeSubForUser(verifiedUser: VerifiedFirebaseUser) {
+  let sub =
+    stripeStore.getSubscriptionByUid(verifiedUser.uid) ||
+    (verifiedUser.emailVerified ? stripeStore.getSubscriptionByEmail(verifiedUser.email) : undefined);
+
+  if (!sub && process.env.STRIPE_SECRET_KEY?.trim() && verifiedUser.emailVerified) {
+    const lastCheck = stripeLookupCooldown.get(verifiedUser.uid) ?? 0;
+    if (Date.now() - lastCheck > 60_000) {
+      stripeLookupCooldown.set(verifiedUser.uid, Date.now());
+      if (stripeLookupCooldown.size > 1000) {
+        const oldest = stripeLookupCooldown.keys().next().value;
+        if (oldest) stripeLookupCooldown.delete(oldest);
+      }
+      const hydrated = await fetchStripeSubscriptionForUser({
+        uid: verifiedUser.uid,
+        email: verifiedUser.email,
+      });
+      if (hydrated) {
+        stripeStore.upsertSubscription(hydrated);
+        sub = hydrated;
+      }
+    }
+  }
+  return sub;
+}
+
+async function resolveVerifiedUserTier(verifiedUser: VerifiedFirebaseUser): Promise<{
+  tier: EffectiveTier;
+  messagesUsed: number;
+  analysesUsed: number;
+}> {
+  if (verifiedUser.emailVerified && verifiedUser.email.toLowerCase() === ADMIN_EMAIL) {
+    const ent = await fetchUserEntitlement(verifiedUser);
+    return {
+      tier: 'Admin',
+      messagesUsed: ent?.messagesUsed ?? 0,
+      analysesUsed: ent?.analysesUsed ?? 0,
+    };
+  }
+  const [entitlement, stripeSub] = await Promise.all([
+    fetchUserEntitlement(verifiedUser),
+    resolveStripeSubForUser(verifiedUser),
+  ]);
+  const tier = resolveEffectiveTier({
+    isAuthenticated: true,
+    email: verifiedUser.email,
+    emailVerified: verifiedUser.emailVerified,
+    plan: entitlement?.plan,
+    subscriptionStatus: entitlement?.subscriptionStatus,
+    stripePlan: stripeSub?.plan,
+    stripeStatus: stripeSub?.status,
+    pendingRequestStatus: entitlement?.pendingRequestStatus,
+    pendingCreatedAtMs: entitlement?.pendingCreatedAtMs,
+  });
+  return {
+    tier,
+    messagesUsed: entitlement?.messagesUsed ?? 0,
+    analysesUsed: entitlement?.analysesUsed ?? 0,
+  };
+}
+
 async function authorizeAiRequest(
   req: Request,
   res: Response,
@@ -164,18 +228,10 @@ async function authorizeAiRequest(
   let persistedAnalyses = 0;
 
   if (verifiedUser) {
-    const entitlement = await fetchUserEntitlement(verifiedUser);
-    tier = resolveEffectiveTier({
-      isAuthenticated: true,
-      email: verifiedUser.email,
-      emailVerified: verifiedUser.emailVerified,
-      plan: entitlement?.plan,
-      subscriptionStatus: entitlement?.subscriptionStatus,
-      pendingRequestStatus: entitlement?.pendingRequestStatus,
-      pendingCreatedAtMs: entitlement?.pendingCreatedAtMs,
-    });
-    persistedMessages = entitlement?.messagesUsed ?? 0;
-    persistedAnalyses = entitlement?.analysesUsed ?? 0;
+    const resolved = await resolveVerifiedUserTier(verifiedUser);
+    tier = resolved.tier;
+    persistedMessages = resolved.messagesUsed;
+    persistedAnalyses = resolved.analysesUsed;
   }
 
   const key = verifiedUser ? `uid:${verifiedUser.uid}` : `ip:${req.ip || 'unknown'}`;
@@ -411,16 +467,19 @@ async function startServer() {
       const metadata = (obj.metadata as Record<string, string> | undefined) || {};
       const uid = metadata.uid || (typeof obj.client_reference_id === 'string' ? obj.client_reference_id : '');
       const customerId = typeof obj.customer === 'string' ? obj.customer : '';
+      const customerDetails = obj.customer_details as { email?: string } | undefined;
       const email =
         (typeof obj.customer_email === 'string' ? obj.customer_email : '') ||
+        (typeof customerDetails?.email === 'string' ? customerDetails.email : '') ||
         (typeof obj.receipt_email === 'string' ? obj.receipt_email : '');
       const planRaw = metadata.plan;
       const plan = planRaw === 'Standard' || planRaw === 'Pro' || planRaw === 'Ultimate' ? planRaw : undefined;
 
-      if (event.type === 'checkout.session.completed' && uid) {
+      if (event.type === 'checkout.session.completed' && (uid || email)) {
+        const resolvedUid = uid || stripeStore.getSubscriptionByEmail(email)?.uid || `email:${email.toLowerCase()}`;
         stripeStore.upsertSubscription({
-          uid,
-          email: email || stripeStore.getSubscriptionByUid(uid)?.email || '',
+          uid: resolvedUid,
+          email: email || stripeStore.getSubscriptionByUid(resolvedUid)?.email || '',
           stripeCustomerId: customerId || undefined,
           stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : undefined,
           plan: plan || 'Standard',
@@ -642,7 +701,7 @@ async function startServer() {
         res.status(401).json({ error: 'Please sign in with Google first.' });
         return;
       }
-      const sub = stripeStore.getSubscriptionByUid(verified.uid);
+      const sub = await resolveStripeSubForUser(verified);
       if (!sub?.stripeCustomerId) {
         res.status(404).json({ error: 'No active card subscription found for this account.' });
         return;
@@ -664,18 +723,10 @@ async function startServer() {
       try {
         const verified = await verifyFirebaseBearerToken(req.headers.authorization);
         if (verified) {
-          const ent = await fetchUserEntitlement(verified);
-          tier = resolveEffectiveTier({
-            isAuthenticated: true,
-            email: verified.email,
-            emailVerified: verified.emailVerified,
-            plan: ent?.plan,
-            subscriptionStatus: ent?.subscriptionStatus,
-            pendingRequestStatus: ent?.pendingRequestStatus,
-            pendingCreatedAtMs: ent?.pendingCreatedAtMs,
-          });
-          messagesUsed = ent?.messagesUsed ?? 0;
-          analysesUsed = ent?.analysesUsed ?? 0;
+          const resolved = await resolveVerifiedUserTier(verified);
+          tier = resolved.tier;
+          messagesUsed = resolved.messagesUsed;
+          analysesUsed = resolved.analysesUsed;
         }
       } catch {
         tier = 'Guest';
@@ -685,11 +736,12 @@ async function startServer() {
     const cfg = getPlanConfig(planKey);
     res.json({
       tier: planKey,
+      isAdmin: planKey === 'Admin',
       messagesUsed,
       monthlyMessages: cfg.monthlyMessages,
       analysesUsed,
       monthlyAnalyses: cfg.monthlyAnalyses,
-      analysesRemaining: Math.max(0, cfg.monthlyAnalyses - analysesUsed),
+      analysesRemaining: planKey === 'Admin' ? null : Math.max(0, cfg.monthlyAnalyses - analysesUsed),
       dailyAiCap: cfg.dailyAiCap,
       allowedTools: cfg.allowedTools,
       upgradeTier: nextUpgradeTier(planKey),

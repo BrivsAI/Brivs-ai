@@ -157,6 +157,15 @@ export class StripeBillingStore {
     return undefined;
   }
 
+  getSubscriptionByEmail(email: string): SubscriptionRecord | undefined {
+    const target = email.trim().toLowerCase();
+    if (!target) return undefined;
+    for (const rec of this.subscriptions.values()) {
+      if (rec.email.toLowerCase() === target) return rec;
+    }
+    return undefined;
+  }
+
   recordWebhookFailure(error: string, eventId?: string, type?: string): void {
     this.webhookFailures.unshift({
       at: new Date().toISOString(),
@@ -338,4 +347,80 @@ export async function fetchStripeActiveSubscriptions(): Promise<
       plan: sub.metadata?.plan || mapStripePriceToPlan(priceId) || undefined,
     };
   });
+}
+
+export async function fetchStripeSubscriptionForUser(params: {
+  uid: string;
+  email: string;
+}): Promise<SubscriptionRecord | null> {
+  const secret = process.env.STRIPE_SECRET_KEY?.trim();
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!secret || !cleanEmail) return null;
+
+  try {
+    const custRes = await fetch(
+      `${STRIPE_API_BASE}/customers?email=${encodeURIComponent(cleanEmail)}&limit=5`,
+      {
+        headers: { Authorization: `Bearer ${secret}` },
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!custRes.ok) return null;
+    const custPayload = (await custRes.json()) as {
+      data?: Array<{ id?: string; email?: string }>;
+    };
+    const customers = custPayload.data || [];
+    for (const cust of customers) {
+      if (!cust.id) continue;
+      const subRes = await fetch(
+        `${STRIPE_API_BASE}/subscriptions?customer=${encodeURIComponent(cust.id)}&status=all&limit=5`,
+        {
+          headers: { Authorization: `Bearer ${secret}` },
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!subRes.ok) continue;
+      const subPayload = (await subRes.json()) as {
+        data?: Array<{
+          id?: string;
+          status?: string;
+          metadata?: { uid?: string; plan?: string };
+          items?: { data?: Array<{ price?: { id?: string } }> };
+        }>;
+      };
+      const subs = subPayload.data || [];
+      const activeSub =
+        subs.find((s) => s.status === 'active' || s.status === 'trialing') || subs[0];
+      if (!activeSub) continue;
+
+      const priceId = activeSub.items?.data?.[0]?.price?.id;
+      const metaPlan = activeSub.metadata?.plan;
+      const plan: 'Free' | PaidPlanTier =
+        metaPlan === 'Standard' || metaPlan === 'Pro' || metaPlan === 'Ultimate'
+          ? metaPlan
+          : mapStripePriceToPlan(priceId) || 'Free';
+      const rawStatus = String(activeSub.status || 'canceled');
+      const status: SubscriptionRecord['status'] =
+        rawStatus === 'active' || rawStatus === 'trialing'
+          ? 'active'
+          : rawStatus === 'past_due'
+          ? 'past_due'
+          : rawStatus === 'unpaid'
+          ? 'unpaid'
+          : 'canceled';
+
+      return {
+        uid: activeSub.metadata?.uid || params.uid,
+        email: cleanEmail,
+        stripeCustomerId: cust.id,
+        stripeSubscriptionId: activeSub.id,
+        plan: status === 'active' ? plan : 'Free',
+        status,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

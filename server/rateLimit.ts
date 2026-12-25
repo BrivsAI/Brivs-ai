@@ -56,6 +56,8 @@ export function resolveEffectiveTier(params: {
   emailVerified?: boolean;
   plan?: string;
   subscriptionStatus?: string;
+  stripePlan?: string;
+  stripeStatus?: string;
   pendingRequestStatus?: string;
   pendingCreatedAtMs?: number;
   now?: number;
@@ -70,6 +72,20 @@ export function resolveEffectiveTier(params: {
   ) {
     return 'Admin';
   }
+
+  // Verified Stripe active subscription grants access immediately
+  const normalizedStripePlan = params.stripePlan === 'Starter' ? 'Standard' : params.stripePlan;
+  const isPaidStripePlan =
+    normalizedStripePlan === 'Standard' ||
+    normalizedStripePlan === 'Pro' ||
+    normalizedStripePlan === 'Ultimate';
+  if (
+    (params.stripeStatus === 'active' || params.stripeStatus === 'trialing') &&
+    isPaidStripePlan
+  ) {
+    return normalizedStripePlan as EffectiveTier;
+  }
+
   const normalizedPlan = params.plan === 'Starter' ? 'Standard' : params.plan;
   const isPaidPlan =
     normalizedPlan === 'Standard' || normalizedPlan === 'Pro' || normalizedPlan === 'Ultimate';

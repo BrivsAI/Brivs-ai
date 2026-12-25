@@ -41,6 +41,7 @@ import {
   type BackupSummary,
 } from '../utils/backupData';
 import type { PaperTradeRecord } from '../utils/tradingEngine';
+import type { PlanKey } from '../../shared/plans';
 
 export type SaveStatus = 'saved-local' | 'saving' | 'synced' | 'offline-saved';
 
@@ -254,10 +255,12 @@ interface WorkspaceContextValue {
   toggleTheme: () => void;
 
   plan: PlanTier;
+  serverTier: PlanKey;
   subscriptionStatus: SubscriptionStatus;
   messagesUsed: number;
   analysesUsed: number;
   incrementUsage: (kind: 'message' | 'analysis') => Promise<void>;
+  refreshServerEntitlement: () => Promise<void>;
 
   myPaymentRequests: PaymentRequestItem[];
   hasProvisionalPassActive: boolean;
@@ -354,6 +357,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const [theme, setTheme] = useState<'light' | 'dark'>(initialLocal.theme);
   const [plan, setPlanState] = useState<PlanTier>('Free');
+  const [serverTier, setServerTier] = useState<PlanKey>('Guest');
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus>('trial');
   const [hasClaimedProvisionalPass, setHasClaimedProvisionalPass] = useState<boolean>(false);
   const [hasProvisionalPassActive, setHasProvisionalPassActive] = useState<boolean>(false);
@@ -596,10 +600,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
         if (isAdminAccount) {
           setPlanState('Ultimate');
+          setServerTier('Admin');
           setSubscriptionStatus('active');
           setHasProvisionalPassActive(false);
         } else if (profSub === 'active' && isValidPaid) {
           setPlanState(normalizedProfPlan);
+          setServerTier(normalizedProfPlan);
           setSubscriptionStatus('active');
           setHasProvisionalPassActive(false);
         } else if (
@@ -610,10 +616,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           Date.now() - activePendingCreatedAtMs <= PROVISIONAL_PASS_HOURS * 60 * 60 * 1000
         ) {
           setPlanState(normalizedProfPlan);
+          setServerTier(normalizedProfPlan);
           setSubscriptionStatus('pending');
           setHasProvisionalPassActive(true);
         } else {
           setPlanState('Free');
+          setServerTier('Free');
           setSubscriptionStatus(profSub === 'pending' ? 'pending' : 'trial');
           setHasProvisionalPassActive(false);
         }
@@ -858,6 +866,52 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const refreshServerEntitlement = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/billing/me');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        tier?: PlanKey;
+        isAdmin?: boolean;
+        messagesUsed?: number;
+        analysesUsed?: number;
+      };
+      if (!data?.tier) return;
+      setServerTier(data.tier);
+      if (data.tier === 'Admin' || data.isAdmin) {
+        setPlanState('Ultimate');
+        setSubscriptionStatus('active');
+        setHasProvisionalPassActive(false);
+      } else if (
+        data.tier === 'Standard' ||
+        data.tier === 'Pro' ||
+        data.tier === 'Ultimate'
+      ) {
+        setPlanState(data.tier);
+        setSubscriptionStatus('active');
+        setHasProvisionalPassActive(false);
+      }
+      if (typeof data.messagesUsed === 'number') {
+        setMessagesUsed((prev) => Math.max(prev, data.messagesUsed!));
+      }
+      if (typeof data.analysesUsed === 'number') {
+        setAnalysesUsed((prev) => Math.max(prev, data.analysesUsed!));
+      }
+    } catch {
+      // Keep local/Firestore entitlement when offline
+    }
+  }, []);
+
+  // Reconcile server-verified entitlement (including Stripe paid plans & Admin) after auth loads
+  useEffect(() => {
+    if (!authReady) return;
+    if (user) {
+      void refreshServerEntitlement();
+    } else {
+      setServerTier('Guest');
+    }
+  }, [authReady, user, refreshServerEntitlement]);
+
   // Preload admin analytics so the Creator Admin Toolbar stays live everywhere
   useEffect(() => {
     if (isAdmin) {
@@ -869,6 +923,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     await signOutAccount();
     const local = loadLocalSnapshot();
     setPlanState('Free');
+    setServerTier('Guest');
     setSubscriptionStatus('trial');
     setHasClaimedProvisionalPass(false);
     setHasProvisionalPassActive(false);
@@ -1652,10 +1707,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         theme,
         toggleTheme,
         plan,
+        serverTier,
         subscriptionStatus,
         messagesUsed,
         analysesUsed,
         incrementUsage,
+        refreshServerEntitlement,
         myPaymentRequests,
         hasProvisionalPassActive,
         submitVenmoPaymentRequest,

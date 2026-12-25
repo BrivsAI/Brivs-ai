@@ -53,6 +53,43 @@ test('resolveEffectiveTier enforces verified admin and active paid subscriptions
     }),
     'Standard'
   );
+  // Stripe-paid Pro and Ultimate unlock immediately even if Firestore doc is still Free/trial
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'pro-stripe@example.com',
+      emailVerified: true,
+      plan: 'Free',
+      subscriptionStatus: 'trial',
+      stripePlan: 'Pro',
+      stripeStatus: 'active',
+    }),
+    'Pro'
+  );
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'ult-stripe@example.com',
+      emailVerified: true,
+      plan: 'Free',
+      subscriptionStatus: 'trial',
+      stripePlan: 'Ultimate',
+      stripeStatus: 'trialing',
+    }),
+    'Ultimate'
+  );
+  assert.equal(
+    resolveEffectiveTier({
+      isAuthenticated: true,
+      email: 'canceled-stripe@example.com',
+      emailVerified: true,
+      plan: 'Free',
+      subscriptionStatus: 'trial',
+      stripePlan: 'Ultimate',
+      stripeStatus: 'canceled',
+    }),
+    'Free'
+  );
   assert.equal(
     resolveEffectiveTier({
       isAuthenticated: true,

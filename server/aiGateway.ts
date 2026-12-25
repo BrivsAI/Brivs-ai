@@ -347,8 +347,10 @@ export class AiGateway {
     const models = getGatewayModels();
     const planCfg = getPlanConfig(params.tier);
     const overCeiling = this.telemetry.isOverGlobalCeiling();
-    const effectiveTier: PlanKey = overCeiling ? 'Free' : params.tier;
-    const primaryGeminiModel = overCeiling ? models.free : pickModelForTier(effectiveTier, models);
+    const effectiveTier: PlanKey =
+      overCeiling && params.tier !== 'Admin' ? 'Free' : params.tier;
+    const primaryGeminiModel =
+      effectiveTier === 'Free' && overCeiling ? models.free : pickModelForTier(effectiveTier, models);
     const timeoutMs = params.timeoutMs ?? (params.visionImage ? 14_000 : 12_000);
     const estInputTokens = estimateTokens(`${params.systemInstruction}\n${params.prompt}`);
     const startedAt = Date.now();

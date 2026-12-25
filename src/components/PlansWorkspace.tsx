@@ -378,12 +378,14 @@ export function PlansWorkspace() {
             </h2>
             <span
               className={`text-xs whitespace-nowrap ${
-                hasProvisionalPassActive
+                hasProvisionalPassActive || isAdmin
                   ? 'text-blue-600 dark:text-blue-400 font-medium'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {subscriptionStatus === 'active'
+              {isAdmin
+                ? 'All Pro & Ultimate features unlocked'
+                : subscriptionStatus === 'active'
                 ? 'Active membership'
                 : hasProvisionalPassActive
                 ? '24h Instant Pass Active · awaiting @Brivs44 check'
@@ -396,13 +398,13 @@ export function PlansWorkspace() {
               <div className="flex items-baseline justify-between gap-3 text-xs">
                 <span className="text-slate-600 dark:text-slate-400">Chat Messages</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
-                  {messagesUsed} / {currentDef.monthlyMessages}
+                  {isAdmin ? `${messagesUsed} / Unlimited` : `${messagesUsed} / ${currentDef.monthlyMessages}`}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <div
                   className="h-full bg-blue-600 rounded-full transition-all"
-                  style={{ width: `${msgPct}%` }}
+                  style={{ width: `${isAdmin ? 100 : msgPct}%` }}
                 />
               </div>
             </div>
@@ -413,13 +415,13 @@ export function PlansWorkspace() {
                   Deep Analyses (Projects, Market Briefs, Research, Files)
                 </span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
-                  {analysesUsed} / {currentDef.monthlyAnalyses}
+                  {isAdmin ? `${analysesUsed} / Unlimited` : `${analysesUsed} / ${currentDef.monthlyAnalyses}`}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <div
                   className="h-full bg-slate-900 dark:bg-slate-300 rounded-full transition-all"
-                  style={{ width: `${analysisPct}%` }}
+                  style={{ width: `${isAdmin ? 100 : analysisPct}%` }}
                 />
               </div>
             </div>
