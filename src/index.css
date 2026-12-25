@@ -14,7 +14,7 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white;
+    @apply bg-[#FAF9F7] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white;
   }
 
   h1, h2, h3, h4, .font-display {

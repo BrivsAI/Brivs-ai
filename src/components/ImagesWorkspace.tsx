@@ -289,11 +289,11 @@ export function ImagesWorkspace() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Image &amp; Ad Studio
+            Media Studio
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {studioTab === 'images'
-              ? 'Create downloadable PNG & SVG graphics right away at $0 with Groq or OpenRouter, or render raster diffusion photos with OpenRouter credits or HF_TOKEN.'
+              ? 'Create downloadable PNG & SVG graphics right away at $0, or render raster diffusion photos with OpenRouter credits or HF_TOKEN.'
               : 'Preview, customize, and export a 15-second launch promo video ad ready for TikTok, Reels, Shorts, or X.'}
           </p>
         </div>

@@ -48,7 +48,7 @@ import {
   normalizePlanKey,
   type ToolId,
 } from './shared/plans.ts';
-import { AiGateway, getGatewayModels } from './server/aiGateway.ts';
+import { AiGateway, getGatewayModels, pickModelForTier } from './server/aiGateway.ts';
 import {
   buildCompactAnalystPrompt,
   buildQuantFallbackAnalysis,
@@ -117,7 +117,7 @@ const BRIVS_SYSTEM_INSTRUCTION = `You are a deeply capable, incisive, and practi
 Identity & tone rules:
 - NEVER introduce yourself, state your name, or mention who created you unless the user directly asks "who are you?" or "who created you?". Jump straight into solving the user's request from the first sentence.
 - Only if explicitly asked who you are or who made you, answer briefly that you are BRIVS AI, created by Brivs (never claim to be ChatGPT, Claude, or a generic third-party bot).
-- Never claim "I cannot generate images" or point users to DALL-E/Midjourney—BRIVS AI generates downloadable artwork directly in chat and in Image Studio.
+- Never claim "I cannot generate images" or "I cannot make videos" or point users to external tools—BRIVS AI generates downloadable images and motion videos directly in chat and in Media Studio, and accepts images, video clips, audio, PDFs, CSVs, and code files directly in chat.
 
 Reasoning & craft standards:
 - Lead with the clearest direct answer or deliverable, then follow with crisp structure (headings, concrete examples, formulas, or ready-to-paste snippets) only where it adds real clarity.
@@ -998,27 +998,65 @@ async function startServer() {
       const guard = await authorizeAiRequest(req, res, 'message');
       if (!guard) return;
 
-      const { messages, message, personalization, imageBase64, imageMimeType, depth } = req.body as {
+      const {
+        messages,
+        message,
+        personalization,
+        imageBase64,
+        imageMimeType,
+        attachmentBase64,
+        attachmentMimeType,
+        attachmentName,
+        attachmentText,
+        depth,
+      } = req.body as {
         messages?: ChatTurn[];
         message?: string;
         personalization?: PersonalizationConfig;
         imageBase64?: string;
         imageMimeType?: string;
+        attachmentBase64?: string;
+        attachmentMimeType?: string;
+        attachmentName?: string;
+        attachmentText?: string;
         depth?: 'fast' | 'deep' | 'plan';
       };
 
       const trimmedMessage = typeof message === 'string' ? message.trim() : '';
-      if (!trimmedMessage) {
-        res.status(400).json({ error: 'Please enter a message.' });
+      const safeAttachmentText =
+        typeof attachmentText === 'string' && attachmentText.trim()
+          ? attachmentText.trim().slice(0, 24000)
+          : '';
+      const safeAttachmentName =
+        typeof attachmentName === 'string' ? attachmentName.trim().slice(0, 120) : '';
+      if (!trimmedMessage && !safeAttachmentText && !attachmentBase64 && !imageBase64) {
+        res.status(400).json({ error: 'Please enter a message or attach a file.' });
         return;
       }
 
-      const hasImage = Boolean(
-        typeof imageBase64 === 'string' &&
-          imageBase64.trim() &&
-          typeof imageMimeType === 'string' &&
-          imageMimeType.startsWith('image/')
-      );
+      const effectiveMessage = safeAttachmentText
+        ? `${trimmedMessage || 'Summarize and analyze this attached file clearly.'}\n\n--- Attached file${safeAttachmentName ? `: ${safeAttachmentName}` : ''} ---\n${safeAttachmentText}`
+        : trimmedMessage || 'Analyze this attachment clearly and helpfully.';
+
+      const rawMediaBase64 =
+        typeof attachmentBase64 === 'string' && attachmentBase64.trim()
+          ? attachmentBase64.trim()
+          : typeof imageBase64 === 'string' && imageBase64.trim()
+          ? imageBase64.trim()
+          : '';
+      const rawMediaMime = (
+        typeof attachmentMimeType === 'string' && attachmentMimeType.trim()
+          ? attachmentMimeType.trim()
+          : typeof imageMimeType === 'string' && imageMimeType.trim()
+          ? imageMimeType.trim()
+          : ''
+      ).toLowerCase();
+
+      const hasImage = Boolean(rawMediaBase64 && rawMediaMime.startsWith('image/'));
+      const hasAudio = Boolean(rawMediaBase64 && rawMediaMime.startsWith('audio/'));
+      const hasVideo = Boolean(rawMediaBase64 && rawMediaMime.startsWith('video/'));
+      const hasPdf = Boolean(rawMediaBase64 && rawMediaMime === 'application/pdf');
+      const hasBinaryMedia = hasImage || hasAudio || hasVideo || hasPdf;
 
       const depthGuide =
         depth === 'deep'
@@ -1040,28 +1078,30 @@ async function startServer() {
         return;
       }
 
-      const history = Array.isArray(messages) ? messages.slice(-14) : [];
+      const history = Array.isArray(messages) ? messages.slice(-10) : [];
       let headersOpened = false;
       const openSseHeaders = () => {
         if (!headersOpened) {
           res.setHeader('Content-Type', 'text/event-stream');
-          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Cache-Control', 'no-cache, no-transform');
           res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
           headersOpened = true;
         }
       };
 
       const buildChatOpenAiMessages = (): OpenAiMessage[] => {
-        if (!hasImage || !imageBase64 || !imageMimeType) {
-          return buildOpenAiMessages(history, trimmedMessage, systemInstruction);
+        if (!hasImage || !rawMediaBase64 || !rawMediaMime) {
+          return buildOpenAiMessages(history, effectiveMessage, systemInstruction);
         }
-        const base = buildOpenAiMessages(history, trimmedMessage, systemInstruction);
+        const base = buildOpenAiMessages(history, effectiveMessage, systemInstruction);
         base.pop();
         base.push({
           role: 'user',
           content: [
-            { type: 'text', text: trimmedMessage.slice(0, 12000) },
-            { type: 'image_url', image_url: { url: `data:${imageMimeType};base64,${imageBase64}` } },
+            { type: 'text', text: effectiveMessage.slice(0, 28000) },
+            { type: 'image_url', image_url: { url: `data:${rawMediaMime};base64,${rawMediaBase64}` } },
           ],
         });
         return base;
@@ -1077,14 +1117,15 @@ async function startServer() {
         try {
           if (provider === 'gemini' && config.geminiKey) {
             const ai = getGeminiClient(config.geminiKey);
+            type GeminiUserPart =
+              | { type: 'text'; text: string }
+              | { type: 'image'; mime_type: string; data: string }
+              | { type: 'audio'; mime_type: string; data: string }
+              | { type: 'video'; mime_type: string; data: string }
+              | { type: 'document'; mime_type: string; data: string };
+
             const inputBlocks: Array<
-              | {
-                  type: 'user_input';
-                  content: Array<
-                    | { type: 'text'; text: string }
-                    | { type: 'image'; mime_type: string; data: string }
-                  >;
-                }
+              | { type: 'user_input'; content: GeminiUserPart[] }
               | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
             > = [];
 
@@ -1103,16 +1144,19 @@ async function startServer() {
               }
             }
 
-            const currentUserContent: Array<
-              | { type: 'text'; text: string }
-              | { type: 'image'; mime_type: string; data: string }
-            > = [{ type: 'text', text: trimmedMessage.slice(0, 12000) }];
-            if (hasImage && imageBase64 && imageMimeType) {
-              currentUserContent.push({
-                type: 'image',
-                mime_type: imageMimeType,
-                data: imageBase64,
-              });
+            const currentUserContent: GeminiUserPart[] = [
+              { type: 'text', text: effectiveMessage.slice(0, 28000) },
+            ];
+            if (hasBinaryMedia && rawMediaBase64 && rawMediaMime) {
+              if (hasImage) {
+                currentUserContent.push({ type: 'image', mime_type: rawMediaMime, data: rawMediaBase64 });
+              } else if (hasAudio) {
+                currentUserContent.push({ type: 'audio', mime_type: rawMediaMime, data: rawMediaBase64 });
+              } else if (hasVideo) {
+                currentUserContent.push({ type: 'video', mime_type: rawMediaMime, data: rawMediaBase64 });
+              } else if (hasPdf) {
+                currentUserContent.push({ type: 'document', mime_type: 'application/pdf', data: rawMediaBase64 });
+              }
             }
 
             inputBlocks.push({
@@ -1120,27 +1164,54 @@ async function startServer() {
               content: currentUserContent,
             });
 
-            const stream = await ai.interactions.create({
-              model: 'gemini-4-hydrogen',
-              input: inputBlocks,
-              system_instruction: systemInstruction,
-              generation_config: {
-                thinking_level: resolveGeminiThinkingLevel({
-                  tier: guard.tier,
-                  depth,
-                  task: 'chat',
-                }),
-              },
-              stream: true,
-              store: false,
+            const gatewayModels = getGatewayModels();
+            const planKey = normalizePlanKey(guard.tier);
+            const selectedChatModel =
+              !depth || depth === 'fast'
+                ? gatewayModels.free
+                : pickModelForTier(planKey, gatewayModels);
+            const candidateModels = Array.from(
+              new Set([selectedChatModel, gatewayModels.fallbackGemini, gatewayModels.free].filter(Boolean))
+            );
+            const thinkingLevel = resolveGeminiThinkingLevel({
+              tier: guard.tier,
+              depth,
+              task: 'chat',
             });
 
-            for await (const event of stream) {
-              if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-                openSseHeaders();
-                wroteDelta = true;
-                res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+            let geminiStreamed = false;
+            let lastGeminiErr: unknown;
+            for (const candidateModel of candidateModels) {
+              try {
+                const stream = await ai.interactions.create({
+                  model: candidateModel,
+                  input: inputBlocks,
+                  system_instruction: systemInstruction,
+                  generation_config: {
+                    thinking_level: thinkingLevel,
+                  },
+                  stream: true,
+                  store: false,
+                });
+
+                for await (const event of stream) {
+                  if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+                    openSseHeaders();
+                    wroteDelta = true;
+                    geminiStreamed = true;
+                    res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+                  }
+                }
+                if (geminiStreamed) break;
+              } catch (modelErr) {
+                lastGeminiErr = modelErr;
+                if (wroteDelta || !shouldFallbackFromGemini(modelErr)) {
+                  throw modelErr;
+                }
               }
+            }
+            if (!geminiStreamed) {
+              throw lastGeminiErr ?? new Error('Gemini returned an empty stream.');
             }
             activeProvider = 'gemini';
             completed = true;
@@ -2299,6 +2370,113 @@ Art direction & composition requirements:
         width: sanitized.width,
         height: sanitized.height,
         aspectRatio: dims.label,
+      });
+    } catch (err) {
+      const { status, message } = formatProviderError(err, config);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 10b. Motion Video Storyboard (free-tier JSON storyboard for instant browser MP4/WebM rendering)
+  app.post('/api/ai/video-storyboard', async (req: Request, res: Response) => {
+    const config = getProviderConfig();
+    try {
+      const guard = await authorizeAiRequest(req, res, 'analysis');
+      if (!guard) return;
+
+      const { prompt, aspectRatio, personalization } = req.body as {
+        prompt?: string;
+        aspectRatio?: '16:9' | '9:16' | '1:1';
+        personalization?: PersonalizationConfig;
+      };
+
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Please describe the video you want to create.' });
+        return;
+      }
+
+      const ratio = aspectRatio === '9:16' || aspectRatio === '1:1' ? aspectRatio : '16:9';
+      const systemInstruction = buildPersonalizedSystemInstruction(
+        'You are a concise motion-graphics director. Output ONLY valid JSON matching the exact requested schema — zero markdown fences, zero commentary.',
+        personalization
+      );
+
+      const userPrompt = `Write a crisp 4-scene motion-graphics video storyboard for: "${cleanPrompt}"
+Aspect ratio: ${ratio}
+
+Return ONLY a JSON object with this exact shape:
+{
+  "title": "short title under 45 chars",
+  "palette": {
+    "bgStart": "#0B1120",
+    "bgEnd": "#172554",
+    "accent": "#2563EB",
+    "accentSecondary": "#38BDF8",
+    "text": "#F8FAFC",
+    "muted": "#CBD5E1"
+  },
+  "scenes": [
+    {
+      "kicker": "2-3 words max",
+      "headline": "punchy 4-8 word line",
+      "subline": "supporting line under 14 words",
+      "durationSec": 3,
+      "motionStyle": "zoom-in",
+      "accent": "orbit"
+    }
+  ]
+}
+Allowed motionStyle: "zoom-in", "zoom-out", "pan-left", "pan-right".
+Allowed accent: "bars", "orbit", "grid", "pulse", "spark".
+Pick cohesive high-contrast hex colors that fit the topic mood. Keep headlines punchy and readable.`;
+
+      const gatewayModels = getGatewayModels();
+      const rawText = await runTextWithFallback({
+        geminiRun: async (ai) => {
+          const interaction = await ai.interactions.create({
+            model: gatewayModels.free,
+            input: userPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'low' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+            },
+            store: false,
+          });
+          return interaction.output_text || '{}';
+        },
+        fallbackMessages: [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: userPrompt },
+        ],
+      });
+
+      const cleanedJson = rawText
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(cleanedJson) as Record<string, unknown>;
+      } catch {
+        const match = cleanedJson.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            parsed = JSON.parse(match[0]) as Record<string, unknown>;
+          } catch {
+            parsed = null;
+          }
+        }
+      }
+
+      recordCompletedUsage(guard);
+      res.json({
+        aspectRatio: ratio,
+        storyboard: parsed,
       });
     } catch (err) {
       const { status, message } = formatProviderError(err, config);
