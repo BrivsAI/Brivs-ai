@@ -8,24 +8,32 @@ export function getAppBaseUrl(): string {
 
 export function getAllowedOrigins(): Set<string> {
   const origins = new Set<string>();
+  const addWithWwwVariant = (rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl);
+      origins.add(parsed.origin);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const host = parsed.hostname.toLowerCase();
+        if (host.startsWith('www.') && host.length > 4) {
+          origins.add(`${parsed.protocol}//${host.slice(4)}${parsed.port ? `:${parsed.port}` : ''}`);
+        } else if (host.includes('.') && !host.startsWith('localhost') && !/^\d+\.\d+\.\d+\.\d+$/.test(host) && !host.endsWith('.onrender.com') && !host.endsWith('.run.app')) {
+          origins.add(`${parsed.protocol}//www.${host}${parsed.port ? `:${parsed.port}` : ''}`);
+        }
+      }
+    } catch {
+      // Ignore malformed origin entry
+    }
+  };
   const base = getAppBaseUrl();
   if (base) {
-    try {
-      origins.add(new URL(base).origin);
-    } catch {
-      // Ignore malformed env var
-    }
+    addWithWwwVariant(base);
   }
   const extra = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
   for (const item of extra) {
-    try {
-      origins.add(new URL(item).origin);
-    } catch {
-      // Ignore malformed origin entry
-    }
+    addWithWwwVariant(item);
   }
   if (process.env.NODE_ENV !== 'production') {
     origins.add('http://localhost:3000');
@@ -59,8 +67,9 @@ export function buildContentSecurityPolicy(isProduction: boolean): string {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.stripe.com wss://*.firebaseio.com",
-    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.stripe.com https://billing.stripe.com",
+    "worker-src 'self' blob:",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://*.web.app https://apis.google.com https://accounts.google.com https://www.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.stripe.com wss://*.firebaseio.com",
+    "frame-src 'self' https://*.firebaseapp.com https://*.web.app https://accounts.google.com https://checkout.stripe.com https://billing.stripe.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self' https://checkout.stripe.com",
@@ -72,6 +81,7 @@ export function securityHeadersMiddleware(isProduction: boolean) {
   return (_req: Request, res: Response, next: NextFunction): void => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.stripe.com")');
     res.setHeader('Content-Security-Policy', csp);
     res.removeHeader('X-Powered-By');

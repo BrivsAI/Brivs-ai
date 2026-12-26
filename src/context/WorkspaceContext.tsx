@@ -15,7 +15,7 @@ import {
   writeBatch,
   deleteDoc,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType, signInWithGoogle, signOutAccount } from '../firebase';
+import { auth, db, formatFirebaseAuthError, handleFirestoreError, OperationType, signInWithGoogle, signOutAccount } from '../firebase';
 import { authFetch } from '../utils/apiClient';
 import {
   ADMIN_EMAIL,
@@ -248,6 +248,7 @@ interface WorkspaceContextValue {
   authReady: boolean;
   isSyncing: boolean;
   authError: string | null;
+  clearAuthError: () => void;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
 
@@ -857,12 +858,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [loadFirestoreWorkspace]);
 
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
   const signIn = async () => {
     setAuthError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign in was cancelled or blocked.');
+      setAuthError(formatFirebaseAuthError(err));
     }
   };
 
@@ -1702,6 +1707,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         authReady,
         isSyncing,
         authError,
+        clearAuthError,
         signIn,
         signOut,
         theme,

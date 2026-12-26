@@ -29,6 +29,7 @@ export function DataBackupModal({ open, onClose }: DataBackupModalProps) {
     exportBackupJson,
     importBackupJson,
     signIn,
+    authError,
   } = useWorkspace();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -146,6 +147,11 @@ export function DataBackupModal({ open, onClose }: DataBackupModalProps) {
                 {syncError && (
                   <p className="text-xs text-amber-600 dark:text-amber-400 pt-1">
                     {syncError}
+                  </p>
+                )}
+                {!user && authError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400 pt-1">
+                    {authError}
                   </p>
                 )}
               </div>

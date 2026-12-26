@@ -113,6 +113,8 @@ function WorkspaceShell() {
     user,
     isAdmin,
     signIn,
+    authError,
+    clearAuthError,
     plan,
     isSyncing,
     saveStatus,
@@ -602,6 +604,23 @@ function WorkspaceShell() {
             </button>
           </div>
         </header>
+
+        {authError && !user && (
+          <div
+            role="alert"
+            className="mx-4 mt-3 sm:mx-6 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/95 dark:bg-red-950/40 px-4 py-2.5 flex items-start justify-between gap-3 text-xs text-red-700 dark:text-red-300"
+          >
+            <span className="leading-relaxed">{authError}</span>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="Dismiss sign-in error"
+              className="p-0.5 rounded-md text-red-500 hover:text-red-800 dark:hover:text-red-100 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         <AdminToolbar />
 

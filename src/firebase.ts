@@ -8,6 +8,38 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const host =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this domain';
+
+  if (code === 'auth/unauthorized-domain') {
+    return `Google Sign-In isn't enabled for ${host} yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return `Your browser blocked the Google Sign-In popup. Allow popups for ${host} and try again.`;
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Sign-in popup was closed before finishing. Click Sign in to try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Could not reach Google Sign-In. Check your connection or disable strict ad/popup blockers and try again.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email using a different sign-in method.';
+  }
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+  return 'Sign in was cancelled or blocked. Please try again.';
+}
 
 export enum OperationType {
   CREATE = 'create',

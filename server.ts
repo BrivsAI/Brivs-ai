@@ -3619,8 +3619,16 @@ Give a clear, specific, actionable answer based directly on what is visible on s
         maxAge: '1y',
         immutable: true,
         setHeaders(res, filePath) {
+          const normalizedPath = filePath.replace(/\\/g, '/');
           const baseName = path.basename(filePath);
-          if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.webmanifest') {
+          const isHashedAsset = normalizedPath.includes('/assets/');
+          if (
+            !isHashedAsset ||
+            baseName === 'index.html' ||
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js' ||
+            baseName === 'manifest.webmanifest'
+          ) {
             res.setHeader('Cache-Control', 'no-cache');
           }
         },

@@ -4,6 +4,8 @@ import crypto from 'crypto';
 import {
   buildContentSecurityPolicy,
   ConcurrencySemaphore,
+  getAllowedOrigins,
+  isOriginAllowed,
   isSafeOutboundHttpsUrl,
   sanitizeRedirectPath,
   SlidingWindowIpLimiter,
@@ -29,11 +31,33 @@ test('securityConfig blocks unsafe outbound URLs and open redirects', () => {
   assert.equal(sanitizeRedirectPath('/\\evil'), '/');
 });
 
-test('securityConfig CSP includes Stripe checkout and blocks object embeds', () => {
+test('securityConfig CSP includes Stripe checkout, Firebase Auth popup domains, and blocks object embeds', () => {
   const csp = buildContentSecurityPolicy(true);
   assert.ok(csp.includes("object-src 'none'"));
   assert.ok(csp.includes('https://checkout.stripe.com'));
+  assert.ok(csp.includes('https://apis.google.com'));
+  assert.ok(csp.includes('https://accounts.google.com'));
+  assert.ok(csp.includes('https://*.firebaseapp.com'));
+  assert.ok(csp.includes('https://*.web.app'));
+  assert.ok(csp.includes("worker-src 'self' blob:"));
   assert.ok(!csp.includes("'unsafe-eval'"));
+});
+
+test('securityConfig getAllowedOrigins pairs apex and www variants for custom domains', () => {
+  const prevAppUrl = process.env.APP_URL;
+  process.env.APP_URL = 'https://brivsai.com';
+  try {
+    const allowed = getAllowedOrigins();
+    assert.equal(isOriginAllowed('https://brivsai.com', allowed), true);
+    assert.equal(isOriginAllowed('https://www.brivsai.com', allowed), true);
+    assert.equal(isOriginAllowed('https://evil.example.com', allowed), false);
+  } finally {
+    if (prevAppUrl === undefined) {
+      delete process.env.APP_URL;
+    } else {
+      process.env.APP_URL = prevAppUrl;
+    }
+  }
 });
 
 test('ConcurrencySemaphore limits concurrent work and rejects queue overflow', async () => {
