@@ -1,3 +1,5 @@
+import { drawBrivsLogoCanvas } from './brivsLogoCanvas';
+
 export type ShareBias = 'bullish' | 'bearish' | 'neutral';
 
 export interface ShareKeyLevel {
@@ -226,19 +228,8 @@ export function renderAnalysisShareCard(
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // Top Header Row: Brand + brivsai.com + Date
-  drawRoundedRect(ctx, PAD, 48, 40, 40, 10);
-  const logoGrad = ctx.createLinearGradient(PAD, 48, PAD + 40, 88);
-  logoGrad.addColorStop(0, '#2563eb');
-  logoGrad.addColorStop(1, '#1d4ed8');
-  ctx.fillStyle = logoGrad;
-  ctx.fill();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '700 22px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'center';
-  ctx.fillText('B', PAD + 20, 69);
+  // Top Header Row: Official Brand Mark + brivsai.com + Date
+  drawBrivsLogoCanvas(ctx, PAD, 48, 40);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#f8fafc';

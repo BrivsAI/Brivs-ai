@@ -30,6 +30,7 @@ import {
   type PaidPlanTier,
 } from '../utils/brivsHelpers';
 import { authFetch } from '../utils/apiClient';
+import { getPlanConfig } from '../../shared/plans';
 
 const SAVED_VENMO_KEY = 'brivs_saved_venmo_handle_v1';
 
@@ -463,6 +464,11 @@ export function PlansWorkspace() {
                 />
               </div>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+              {isAdmin
+                ? 'Creator admin access has no daily or monthly cap.'
+                : `Includes a daily fair-use cap of ${getPlanConfig(currentDef.tier).dailyAiCap} AI requests/day (timed-out requests never burn quota). Cancel anytime — access continues through the end of your billing period.`}
+            </p>
           </div>
         </div>
       </div>
@@ -620,6 +626,7 @@ export function PlansWorkspace() {
               {[
                 { label: 'AI Chart Analyses / month', values: ['5', '40', '200', '1,000', '1,200'] },
                 { label: 'Chat Messages / month', values: ['12', '250', '1,200', '5,000', '6,000'] },
+                { label: 'Daily Fair-Use Cap', values: ['8 / day', '45 / day', '150 / day', '400 / day', '500 / day'] },
                 { label: 'Seats Included', values: ['1', '1', '1', '1', '5 seats'] },
                 { label: 'Model Routing Tier', values: ['Fast capped', 'Paid fast', 'Deep reasoning', 'Priority strongest', 'Priority strongest'] },
                 { label: 'Live Chart, Scanner & Backtest Lab', values: [true, true, true, true, true] },

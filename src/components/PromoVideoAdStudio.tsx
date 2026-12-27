@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../utils/apiClient';
 import { FEEDBACK_EMAIL } from '../utils/brivsHelpers';
+import { drawBrivsLogoCanvas } from '../utils/brivsLogoCanvas';
 
 interface AdScene {
   kicker: string;
@@ -122,43 +123,7 @@ function drawBrivsMark(ctx: CanvasRenderingContext2D, cx: number, cy: number, si
   const half = size / 2;
   const x = cx - half;
   const y = cy - half;
-  const r = size * 0.25;
-
-  const grad = ctx.createLinearGradient(x, y, x + size, y + size);
-  grad.addColorStop(0, '#0f172a');
-  grad.addColorStop(0.55, '#172554');
-  grad.addColorStop(1, '#2563eb');
-
-  drawRoundedRect(ctx, x, y, size, size, r);
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
-  ctx.lineWidth = Math.max(2, size * 0.03);
-  ctx.stroke();
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = `800 ${Math.round(size * 0.58)}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('B', cx - size * 0.04, cy + size * 0.03);
-
-  // Subtle corner spark
-  const sx = x + size * 0.78;
-  const sy = y + size * 0.24;
-  const sr = size * 0.09;
-  ctx.fillStyle = '#38bdf8';
-  ctx.beginPath();
-  ctx.moveTo(sx, sy - sr);
-  ctx.lineTo(sx + sr * 0.3, sy - sr * 0.3);
-  ctx.lineTo(sx + sr, sy);
-  ctx.lineTo(sx + sr * 0.3, sy + sr * 0.3);
-  ctx.lineTo(sx, sy + sr);
-  ctx.lineTo(sx - sr * 0.3, sy + sr * 0.3);
-  ctx.lineTo(sx - sr, sy);
-  ctx.lineTo(sx - sr * 0.3, sy - sr * 0.3);
-  ctx.closePath();
-  ctx.fill();
-  ctx.textBaseline = 'alphabetic';
+  drawBrivsLogoCanvas(ctx, x, y, size);
 }
 
 function renderAdFrame(

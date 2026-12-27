@@ -413,6 +413,98 @@
         }
       },
       "required": ["ownerId", "symbol", "timeframe", "analyzedAt", "dataAsOf", "entryClose", "bias", "confidence", "provider", "outcome", "createdAt", "updatedAt"]
+    },
+    "TeamWorkspace": {
+      "title": "Team Workspace",
+      "description": "Cloud-synced Team ($75/mo) desk workspace with bounded 5-seat roster and email access list.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "teamName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "memberEmails": {
+          "type": "array"
+        },
+        "seats": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "ownerEmail", "teamName", "memberEmails", "seats", "createdAt", "updatedAt"]
+    },
+    "TeamSetup": {
+      "title": "Team Playbook Setup",
+      "description": "Shared trade setup posted inside a Team Workspace subcollection.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "bias": {
+          "type": "string",
+          "enum": ["Bullish", "Bearish", "Neutral"]
+        },
+        "timeframe": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "entryZone": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "invalidation": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorUid", "author", "symbol", "bias", "timeframe", "entryZone", "target", "invalidation", "note", "updatedDate", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -451,6 +543,14 @@
     "/analysisCalls/{callId}": {
       "schema": { "$ref": "#/entities/AnalysisCall" },
       "description": "User-owned AI chart analysis calls scored against live market prices."
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/TeamWorkspace" },
+      "description": "Cloud-synced Team Hub workspace with bounded 5-seat roster."
+    },
+    "/teams/{teamId}/setups/{setupId}": {
+      "schema": { "$ref": "#/entities/TeamSetup" },
+      "description": "Shared desk playbook setups synced in real time across team seats."
     }
   }
 }

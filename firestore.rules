@@ -213,6 +213,61 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidTeamWorkspace(data, teamId) {
+      return data.keys().hasAll([
+        'ownerId', 'ownerEmail', 'teamName', 'memberEmails', 'seats', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'ownerEmail', 'teamName', 'memberEmails', 'seats', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == teamId
+      && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
+      && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80
+      && data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 5
+      && data.memberEmails[0] is string && data.memberEmails[0].size() >= 3 && data.memberEmails[0].size() <= 200
+      && data.seats is list && data.seats.size() >= 1 && data.seats.size() <= 5
+      && data.seats[0] is map
+      && data.seats[0].keys().hasAll(['email', 'name', 'role', 'addedAt'])
+      && data.seats[0].keys().hasOnly(['email', 'name', 'role', 'addedAt'])
+      && data.seats[0].email is string && data.seats[0].email.size() >= 3 && data.seats[0].email.size() <= 200
+      && data.seats[0].name is string && data.seats[0].name.size() >= 1 && data.seats[0].name.size() <= 80
+      && data.seats[0].role in ['Owner', 'Analyst', 'Trader']
+      && data.seats[0].addedAt is string && data.seats[0].addedAt.size() >= 4 && data.seats[0].addedAt.size() <= 20
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamSetup(data) {
+      return data.keys().hasAll([
+        'authorUid', 'author', 'symbol', 'bias', 'timeframe', 'entryZone', 'target', 'invalidation', 'note', 'updatedDate', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'authorUid', 'author', 'symbol', 'bias', 'timeframe', 'entryZone', 'target', 'invalidation', 'note', 'updatedDate', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.authorUid)
+      && data.authorUid == request.auth.uid
+      && data.author is string && data.author.size() >= 1 && data.author.size() <= 80
+      && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20
+      && data.bias in ['Bullish', 'Bearish', 'Neutral']
+      && data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 16
+      && data.entryZone is string && data.entryZone.size() <= 140
+      && data.target is string && data.target.size() <= 140
+      && data.invalidation is string && data.invalidation.size() <= 140
+      && data.note is string && data.note.size() <= 400
+      && data.updatedDate is string && data.updatedDate.size() >= 4 && data.updatedDate.size() <= 20
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isTeamMemberData(teamData) {
+      return isVerified() && (
+        isAdmin()
+        || teamData.ownerId == request.auth.uid
+        || request.auth.token.email.lower() in teamData.memberEmails
+      );
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -479,6 +534,52 @@ service cloud.firestore {
           'latestScoredPrice', 'returnPctSince', 'alignedReturnPct', 'scoredAt', 'outcome', 'updatedAt'
         ]);
       allow delete: if isValidId(callId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /teams/{teamId} {
+      allow get: if isValidId(teamId) && isTeamMemberData(existing());
+      allow list: if isTeamMemberData(existing());
+      allow create: if isValidId(teamId)
+        && isVerified()
+        && isValidTeamWorkspace(incoming(), teamId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(teamId)
+        && isVerified()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && isValidTeamWorkspace(incoming(), teamId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teamName', 'memberEmails', 'seats', 'updatedAt'
+        ]);
+      allow delete: if isValidId(teamId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /setups/{setupId} {
+        allow get: if isValidId(teamId)
+          && isValidId(setupId)
+          && isTeamMemberData(get(/databases/$(database)/documents/teams/$(teamId)).data);
+        allow list: if isValidId(teamId)
+          && isTeamMemberData(get(/databases/$(database)/documents/teams/$(teamId)).data);
+        allow create: if isValidId(teamId)
+          && isValidId(setupId)
+          && isTeamMemberData(get(/databases/$(database)/documents/teams/$(teamId)).data)
+          && isValidTeamSetup(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(teamId)
+          && isValidId(setupId)
+          && isTeamMemberData(get(/databases/$(database)/documents/teams/$(teamId)).data)
+          && (
+            existing().authorUid == request.auth.uid
+            || get(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid
+            || isAdmin()
+          );
+      }
     }
   }
 }
