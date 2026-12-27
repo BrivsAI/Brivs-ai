@@ -186,6 +186,32 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidAnalysisCall(data) {
+      return data.keys().hasAll([
+        'ownerId', 'symbol', 'timeframe', 'analyzedAt', 'dataAsOf', 'entryClose', 'bias', 'confidence', 'provider', 'outcome', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'symbol', 'timeframe', 'analyzedAt', 'dataAsOf', 'entryClose', 'bias', 'confidence', 'provider', 'latestScoredPrice', 'returnPctSince', 'alignedReturnPct', 'scoredAt', 'outcome', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24
+      && data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 16
+      && data.analyzedAt is string && data.analyzedAt.size() >= 4 && data.analyzedAt.size() <= 40
+      && data.dataAsOf is string && data.dataAsOf.size() >= 1 && data.dataAsOf.size() <= 40
+      && data.entryClose is number && data.entryClose > 0
+      && data.bias in ['bullish', 'bearish', 'neutral']
+      && data.confidence in ['low', 'medium', 'high']
+      && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 40
+      && (!('latestScoredPrice' in data) || (data.latestScoredPrice is number && data.latestScoredPrice > 0))
+      && (!('returnPctSince' in data) || data.returnPctSince is number)
+      && (!('alignedReturnPct' in data) || data.alignedReturnPct is number)
+      && (!('scoredAt' in data) || (data.scoredAt is string && data.scoredAt.size() <= 40))
+      && data.outcome in ['pending', 'hit', 'miss', 'neutral']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -427,6 +453,31 @@ service cloud.firestore {
           'title', 'summary', 'content', 'updatedAt'
         ]);
       allow delete: if isValidId(projectId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /analysisCalls/{callId} {
+      allow get: if isValidId(callId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(callId)
+        && isVerified()
+        && isValidAnalysisCall(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(callId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidAnalysisCall(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().symbol == existing().symbol
+        && incoming().timeframe == existing().timeframe
+        && incoming().entryClose == existing().entryClose
+        && incoming().bias == existing().bias
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'latestScoredPrice', 'returnPctSince', 'alignedReturnPct', 'scoredAt', 'outcome', 'updatedAt'
+        ]);
+      allow delete: if isValidId(callId) && isVerified() && existing().ownerId == request.auth.uid;
     }
   }
 }

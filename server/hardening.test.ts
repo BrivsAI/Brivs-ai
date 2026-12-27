@@ -15,7 +15,10 @@ import {
   StripeBillingStore,
   verifyStripeWebhookSignature,
 } from './stripeBilling.ts';
-import { AnalysisTrackRecord } from './analysisTrackRecord.ts';
+import {
+  AnalysisTrackRecord,
+  resolveTrackRecordAccess,
+} from './analysisTrackRecord.ts';
 
 test('securityConfig blocks unsafe outbound URLs and open redirects', () => {
   assert.equal(isSafeOutboundHttpsUrl('https://discord.com/api/webhooks/123'), true);
@@ -152,9 +155,74 @@ test('AnalysisTrackRecord logs predictions and scores hits/misses honestly', () 
     keyLevels: [],
   });
   tracker.scoreAgainstPrice('SPY', 510, 0.5);
-  const summary = tracker.summary('SPY');
+  const summary = tracker.summary({ symbol: 'SPY', includeBreakdowns: true });
   assert.equal(summary.totalLogged, 2);
   assert.equal(summary.hits, 1);
   assert.equal(summary.misses, 1);
   assert.equal(summary.hitRatePct, 50);
+  assert.equal(summary.avgAlignedReturnPct, 0);
+  assert.equal(summary.currentStreak.type, 'miss');
+  assert.equal(summary.currentStreak.count, 1);
+  assert.ok(summary.breakdowns);
+  assert.equal(summary.breakdowns.bySymbol[0].key, 'SPY');
+  assert.equal(summary.breakdowns.byBias.length, 2);
+  assert.equal(summary.recent.some((r) => 'ownerUid' in r), false);
+
+  const restored = new AnalysisTrackRecord(20);
+  restored.hydrate(tracker.toJSON());
+  assert.equal(restored.summary('SPY').totalLogged, 2);
+});
+
+test('AnalysisTrackRecord strips ownerUid and resolveTrackRecordAccess enforces plan tiers', () => {
+  const tracker = new AnalysisTrackRecord(10);
+  const logged = tracker.log({
+    symbol: 'NVDA',
+    timeframe: '1H',
+    analyzedAt: '2026-12-10T15:00:00Z',
+    dataAsOf: '2026-12-10',
+    entryClose: 100,
+    bias: 'bearish',
+    confidence: 'high',
+    provider: 'gemini',
+    keyLevels: [],
+    ownerUid: 'secret-uid-123',
+  });
+  assert.equal('ownerUid' in logged, false);
+  tracker.scoreAgainstPrice('NVDA', 95, 0.5);
+  const rec = tracker.summary('NVDA').recent[0];
+  assert.equal(rec.outcome, 'hit');
+  assert.equal(rec.returnPctSince, -5);
+  assert.equal(rec.alignedReturnPct, 5);
+  assert.equal('ownerUid' in rec, false);
+
+  assert.deepEqual(resolveTrackRecordAccess('Guest'), {
+    accessLevel: 'taste',
+    rowLimit: 3,
+    includeBreakdowns: false,
+    canRescore: false,
+    canExport: false,
+  });
+  assert.deepEqual(resolveTrackRecordAccess('Free'), {
+    accessLevel: 'taste',
+    rowLimit: 3,
+    includeBreakdowns: false,
+    canRescore: false,
+    canExport: false,
+  });
+  assert.deepEqual(resolveTrackRecordAccess('Standard'), {
+    accessLevel: 'standard',
+    rowLimit: 15,
+    includeBreakdowns: false,
+    canRescore: false,
+    canExport: false,
+  });
+  for (const tier of ['Pro', 'Ultimate', 'Admin']) {
+    assert.deepEqual(resolveTrackRecordAccess(tier), {
+      accessLevel: 'full',
+      rowLimit: 250,
+      includeBreakdowns: true,
+      canRescore: true,
+      canExport: true,
+    });
+  }
 });

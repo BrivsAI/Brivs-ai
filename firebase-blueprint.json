@@ -340,6 +340,75 @@
         }
       },
       "required": ["ownerId", "kind", "title", "summary", "content", "createdAt", "updatedAt"]
+    },
+    "AnalysisCall": {
+      "title": "AI Analysis Call",
+      "description": "User-owned logged AI chart read scored against live market prices for the Analysis Track Record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "timeframe": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "analyzedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "dataAsOf": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "entryClose": {
+          "type": "number"
+        },
+        "bias": {
+          "type": "string",
+          "enum": ["bullish", "bearish", "neutral"]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "latestScoredPrice": {
+          "type": "number"
+        },
+        "returnPctSince": {
+          "type": "number"
+        },
+        "alignedReturnPct": {
+          "type": "number"
+        },
+        "scoredAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["pending", "hit", "miss", "neutral"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "symbol", "timeframe", "analyzedAt", "dataAsOf", "entryClose", "bias", "confidence", "provider", "outcome", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -374,6 +443,10 @@
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/SavedArtifact" },
       "description": "User-owned saved project blueprints, research briefs, market reports, and file summaries."
+    },
+    "/analysisCalls/{callId}": {
+      "schema": { "$ref": "#/entities/AnalysisCall" },
+      "description": "User-owned AI chart analysis calls scored against live market prices."
     }
   }
 }

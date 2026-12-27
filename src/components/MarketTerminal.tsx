@@ -98,11 +98,12 @@ type AiPreset = 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key
 interface MarketTerminalProps {
   onSummaryChange?: (summary: MarketAnalysisSummary | null, symbol: string) => void;
   externalSymbol?: string;
-  onSwitchTab?: (tab: 'backtest' | 'scanner') => void;
+  onSwitchTab?: (tab: 'backtest' | 'scanner' | 'trackrecord') => void;
+  onOpenTrackRecord?: () => void;
 }
 
-export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }: MarketTerminalProps) {
-  const { theme, incrementUsage, plan, serverTier, isAdmin, user, analysesUsed, setActiveView } = useWorkspace();
+export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, onOpenTrackRecord }: MarketTerminalProps) {
+  const { theme, incrementUsage, plan, serverTier, isAdmin, user, analysesUsed, setActiveView, logAnalysisCall } = useWorkspace();
   const isDark = theme === 'dark';
   const planKey = isAdmin ? 'Admin' : normalizePlanKey(serverTier !== 'Guest' ? serverTier : plan);
   const planCfg = getPlanConfig(planKey);
@@ -287,7 +288,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
         const summary = analyzeMarketData(nextCandles, `${resolvedSym} · ${preset.label}`);
         onSummaryChange?.(summary, resolvedSym);
         if (!silent) {
-          void fetch(`/api/market/track-record?symbol=${encodeURIComponent(resolvedSym)}`)
+          void authFetch(`/api/market/track-record?symbol=${encodeURIComponent(resolvedSym)}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
               if (tr && typeof tr.totalLogged === 'number') {
@@ -324,7 +325,10 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('start')?.toLowerCase()
         : null;
-    if (startParam === 'spy') {
+    if (externalSymbol) {
+      setActiveSymbol(externalSymbol);
+      void fetchChartData(externalSymbol, timeframeId);
+    } else if (startParam === 'spy') {
       setActiveSymbol('SPY');
       setTimeframeId('1D');
       setAiPanelOpen(true);
@@ -783,6 +787,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
       const data = (await res.json()) as {
         reply?: string;
         structured?: StructuredChartPayload;
+        provider?: string;
+        dataAsOf?: string;
         cached?: boolean;
         latencyMs?: number;
         fallbackUsed?: boolean;
@@ -830,10 +836,26 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
           },
         ],
       }));
+      if (!data.cached && data.structured) {
+        const lastClose =
+          candles.length > 0 ? candles[candles.length - 1].close : liveMeta?.price ?? 0;
+        if (lastClose > 0) {
+          void logAnalysisCall({
+            symbol: activeSymbol,
+            timeframe: activePreset.label,
+            analyzedAt: new Date().toISOString(),
+            dataAsOf: data.dataAsOf || payload.dateRange.end || new Date().toISOString().slice(0, 10),
+            entryClose: lastClose,
+            bias: data.structured.bias,
+            confidence: data.structured.confidence.level,
+            provider: data.provider || (data.fallbackUsed ? 'quant_fallback' : 'ai'),
+          });
+        }
+      }
       if (!data.cached && !data.fallbackUsed) {
         await incrementUsage('analysis');
       }
-      void fetch(`/api/market/track-record?symbol=${encodeURIComponent(activeSymbol)}`)
+      void authFetch(`/api/market/track-record?symbol=${encodeURIComponent(activeSymbol)}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((tr: { totalLogged?: number; scoredDirectional?: number; hits?: number; misses?: number; hitRatePct?: number | null } | null) => {
           if (tr && typeof tr.totalLogged === 'number') {
@@ -1995,14 +2017,23 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab }:
                 <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Plot Auto Support / Resistance Levels</span>
               </button>
-              {trackStats && trackStats.totalLogged > 0 && (
-                <p className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 text-center">
-                  Track record ({activeSymbol}): {trackStats.totalLogged} logged
-                  {trackStats.scoredDirectional > 0
-                    ? ` · ${trackStats.hits} hit / ${trackStats.misses} miss (${trackStats.hitRatePct}%)`
-                    : ' · awaiting ≥0.5% move'}
-                </p>
-              )}
+              <button
+                type="button"
+                onClick={() => (onOpenTrackRecord ? onOpenTrackRecord() : onSwitchTab?.('trackrecord'))}
+                className="w-full text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 text-center transition-colors py-0.5"
+              >
+                {trackStats && trackStats.totalLogged > 0 ? (
+                  <>
+                    Track record ({activeSymbol}): {trackStats.totalLogged} logged
+                    {trackStats.scoredDirectional > 0
+                      ? ` · ${trackStats.hits} hit / ${trackStats.misses} miss (${trackStats.hitRatePct}%)`
+                      : ' · awaiting ≥0.5% move'}
+                    {' · View →'}
+                  </>
+                ) : (
+                  'View AI Track Record →'
+                )}
+              </button>
             </div>
 
             {/* Conversation History */}

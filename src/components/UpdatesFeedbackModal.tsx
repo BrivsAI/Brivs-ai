@@ -11,6 +11,11 @@ interface UpdatesFeedbackModalProps {
 const RECENT_UPDATES: Array<{ date: string; area: string; note: string }> = [
   {
     date: 'Dec 26, 2026',
+    area: 'AI Analysis Track Record scoreboard',
+    note: 'Live hit/miss scoreboard tracking every AI chart call against real prices (±0.5% band) with streaks, aligned move %, Pro breakdowns, live re-scoring, CSV export, and cloud-synced personal call logs.',
+  },
+  {
+    date: 'Dec 26, 2026',
     area: 'Trading-first navigation & cleaner startup',
     note: 'Direct Markets and Research shortcuts from the main chat screen, sharper market prompts, and secondary workspace tools tucked cleanly under More tools.',
   },

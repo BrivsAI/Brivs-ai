@@ -42,6 +42,13 @@ import {
 } from '../utils/backupData';
 import type { PaperTradeRecord } from '../utils/tradingEngine';
 import type { PlanKey } from '../../shared/plans';
+import {
+  loadLocalTrackCalls,
+  saveLocalTrackCalls,
+  scoreCallsWithQuotes,
+  type TrackCallRecord,
+  type TrackOutcome,
+} from '../utils/trackRecord';
 
 export type SaveStatus = 'saved-local' | 'saving' | 'synced' | 'offline-saved';
 
@@ -313,6 +320,15 @@ interface WorkspaceContextValue {
   projects: SavedArtifactItem[];
   saveArtifact: (artifact: Omit<SavedArtifactItem, 'id' | 'createdAtLabel'>) => Promise<SavedArtifactItem>;
   deleteArtifact: (id: string) => Promise<void>;
+
+  analysisCalls: TrackCallRecord[];
+  logAnalysisCall: (
+    call: Omit<TrackCallRecord, 'id' | 'outcome'>
+  ) => Promise<TrackCallRecord>;
+  applyTrackCallQuotes: (
+    quotesBySymbol: Record<string, number>,
+    minMovePct?: number
+  ) => Promise<number>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -376,6 +392,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [workflows, setWorkflows] = useState<WorkflowItem[]>(initialLocal.workflows);
   const [trades, setTrades] = useState<PaperTradeRecord[]>(initialLocal.trades);
   const [projects, setProjects] = useState<SavedArtifactItem[]>(initialLocal.projects);
+  const [analysisCalls, setAnalysisCalls] = useState<TrackCallRecord[]>(() => loadLocalTrackCalls());
 
   const isAdmin = Boolean(
     user &&
@@ -417,6 +434,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       // Ignore storage quota errors
     }
   }, [user, theme, messagesUsed, analysesUsed, conversations, workflows, trades, projects]);
+
+  useEffect(() => {
+    saveLocalTrackCalls(analysisCalls);
+  }, [analysisCalls]);
 
   const loadAdminConsoleData = useCallback(async () => {
     if (!user || !user.emailVerified || user.email?.toLowerCase() !== ADMIN_EMAIL) {
@@ -829,6 +850,81 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         console.warn('Project sync paused:', err);
         hadSyncIssue = true;
+      }
+
+      // Load personal AI analysis track record calls (client-sorted to avoid composite index requirements)
+      try {
+        const callsQ = query(
+          collection(db, 'analysisCalls'),
+          where('ownerId', '==', uid),
+          limit(120)
+        );
+        const callsSnap = await getDocs(callsQ);
+        const cloudCalls: TrackCallRecord[] = callsSnap.docs.map((cDoc) => {
+          const d = cDoc.data();
+          const bias = d.bias === 'bullish' || d.bias === 'bearish' ? d.bias : 'neutral';
+          const confidence = d.confidence === 'low' || d.confidence === 'high' ? d.confidence : 'medium';
+          const outcome: TrackOutcome =
+            d.outcome === 'hit' || d.outcome === 'miss' || d.outcome === 'neutral' ? d.outcome : 'pending';
+          return {
+            id: cDoc.id,
+            symbol: String(d.symbol || ''),
+            timeframe: String(d.timeframe || '1D'),
+            analyzedAt: String(d.analyzedAt || ''),
+            dataAsOf: String(d.dataAsOf || ''),
+            entryClose: Number(d.entryClose || 0),
+            bias,
+            confidence,
+            provider: String(d.provider || 'ai'),
+            outcome,
+            ...(typeof d.latestScoredPrice === 'number' && d.latestScoredPrice > 0
+              ? { latestScoredPrice: d.latestScoredPrice }
+              : {}),
+            ...(typeof d.returnPctSince === 'number' ? { returnPctSince: d.returnPctSince } : {}),
+            ...(typeof d.alignedReturnPct === 'number' ? { alignedReturnPct: d.alignedReturnPct } : {}),
+            ...(typeof d.scoredAt === 'string' && d.scoredAt.length > 0 ? { scoredAt: d.scoredAt } : {}),
+          };
+        }).filter((c) => c.symbol.length > 0 && c.entryClose > 0);
+
+        const localCalls = loadLocalTrackCalls();
+        const mergedCalls = mergeById(cloudCalls, localCalls).sort((a, b) =>
+          (b.analyzedAt || '').localeCompare(a.analyzedAt || '')
+        );
+        setAnalysisCalls(mergedCalls.slice(0, 200));
+
+        // Migrate any local-only calls created while signed out to Firestore
+        const existingCloudIds = new Set(cloudCalls.map((c) => c.id));
+        for (const call of mergedCalls.filter((c) => !existingCloudIds.has(c.id)).slice(0, 15)) {
+          const payload: Record<string, unknown> = {
+            ownerId: uid,
+            symbol: sanitizeText(call.symbol.toUpperCase(), 24),
+            timeframe: sanitizeText(call.timeframe || '1D', 16),
+            analyzedAt: sanitizeText(call.analyzedAt || new Date().toISOString(), 40),
+            dataAsOf: sanitizeText(call.dataAsOf || new Date().toISOString().slice(0, 10), 40),
+            entryClose: call.entryClose,
+            bias: call.bias,
+            confidence: call.confidence,
+            provider: sanitizeText(call.provider || 'ai', 40),
+            outcome: call.outcome,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (typeof call.latestScoredPrice === 'number' && call.latestScoredPrice > 0) {
+            payload.latestScoredPrice = call.latestScoredPrice;
+          }
+          if (typeof call.returnPctSince === 'number') {
+            payload.returnPctSince = call.returnPctSince;
+          }
+          if (typeof call.alignedReturnPct === 'number') {
+            payload.alignedReturnPct = call.alignedReturnPct;
+          }
+          if (typeof call.scoredAt === 'string' && call.scoredAt.length > 0) {
+            payload.scoredAt = sanitizeText(call.scoredAt, 40);
+          }
+          void setDoc(doc(db, 'analysisCalls', call.id), payload).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('Analysis call sync paused:', err);
       }
 
       if (hadSyncIssue) {
@@ -1568,6 +1664,117 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const logAnalysisCall = useCallback(
+    async (call: Omit<TrackCallRecord, 'id' | 'outcome'>): Promise<TrackCallRecord> => {
+      const safeEntry = Number(call.entryClose);
+      const record: TrackCallRecord = {
+        id: makeId('ac'),
+        symbol: sanitizeText((call.symbol || '').trim().toUpperCase(), 24) || 'UNKNOWN',
+        timeframe: sanitizeText((call.timeframe || '1D').trim(), 16) || '1D',
+        analyzedAt: sanitizeText(call.analyzedAt || new Date().toISOString(), 40),
+        dataAsOf: sanitizeText(call.dataAsOf || new Date().toISOString().slice(0, 10), 40),
+        entryClose: Number.isFinite(safeEntry) && safeEntry > 0 ? safeEntry : 1,
+        bias: call.bias === 'bullish' || call.bias === 'bearish' ? call.bias : 'neutral',
+        confidence: call.confidence === 'low' || call.confidence === 'high' ? call.confidence : 'medium',
+        provider: sanitizeText(call.provider || 'ai', 40) || 'ai',
+        outcome: call.bias === 'neutral' ? 'neutral' : 'pending',
+        ...(typeof call.latestScoredPrice === 'number' && call.latestScoredPrice > 0
+          ? { latestScoredPrice: call.latestScoredPrice }
+          : {}),
+        ...(typeof call.returnPctSince === 'number' ? { returnPctSince: call.returnPctSince } : {}),
+        ...(typeof call.alignedReturnPct === 'number' ? { alignedReturnPct: call.alignedReturnPct } : {}),
+        ...(typeof call.scoredAt === 'string' && call.scoredAt.length > 0
+          ? { scoredAt: sanitizeText(call.scoredAt, 40) }
+          : {}),
+      };
+
+      setAnalysisCalls((prev) => [record, ...prev.filter((r) => r.id !== record.id)].slice(0, 200));
+
+      if (user && user.emailVerified && Number.isFinite(safeEntry) && safeEntry > 0) {
+        const docPayload: Record<string, unknown> = {
+          ownerId: user.uid,
+          symbol: record.symbol,
+          timeframe: record.timeframe,
+          analyzedAt: record.analyzedAt,
+          dataAsOf: record.dataAsOf,
+          entryClose: record.entryClose,
+          bias: record.bias,
+          confidence: record.confidence,
+          provider: record.provider,
+          outcome: record.outcome,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof record.latestScoredPrice === 'number' && record.latestScoredPrice > 0) {
+          docPayload.latestScoredPrice = record.latestScoredPrice;
+        }
+        if (typeof record.returnPctSince === 'number') {
+          docPayload.returnPctSince = record.returnPctSince;
+        }
+        if (typeof record.alignedReturnPct === 'number') {
+          docPayload.alignedReturnPct = record.alignedReturnPct;
+        }
+        if (typeof record.scoredAt === 'string' && record.scoredAt.length > 0) {
+          docPayload.scoredAt = record.scoredAt;
+        }
+        try {
+          await setDoc(doc(db, 'analysisCalls', record.id), docPayload);
+        } catch (err) {
+          console.warn('Cloud analysis call save fallback to local cache:', err);
+        }
+      }
+      return record;
+    },
+    [user]
+  );
+
+  const applyTrackCallQuotes = useCallback(
+    async (quotesBySymbol: Record<string, number>, minMovePct = 0.5): Promise<number> => {
+      const updatedDocs: TrackCallRecord[] = [];
+      setAnalysisCalls((prev) => {
+        const scored = scoreCallsWithQuotes(prev, quotesBySymbol, minMovePct);
+        for (let i = 0; i < scored.length; i++) {
+          const before = prev[i];
+          const after = scored[i];
+          if (
+            before &&
+            after &&
+            (before.latestScoredPrice !== after.latestScoredPrice ||
+              before.outcome !== after.outcome ||
+              before.returnPctSince !== after.returnPctSince)
+          ) {
+            updatedDocs.push(after);
+          }
+        }
+        return scored;
+      });
+
+      if (user && user.emailVerified && updatedDocs.length > 0) {
+        for (const rec of updatedDocs.slice(0, 30)) {
+          const patch: Record<string, unknown> = {
+            outcome: rec.outcome,
+            updatedAt: serverTimestamp(),
+          };
+          if (typeof rec.latestScoredPrice === 'number' && rec.latestScoredPrice > 0) {
+            patch.latestScoredPrice = rec.latestScoredPrice;
+          }
+          if (typeof rec.returnPctSince === 'number') {
+            patch.returnPctSince = rec.returnPctSince;
+          }
+          if (typeof rec.alignedReturnPct === 'number') {
+            patch.alignedReturnPct = rec.alignedReturnPct;
+          }
+          if (typeof rec.scoredAt === 'string' && rec.scoredAt.length > 0) {
+            patch.scoredAt = sanitizeText(rec.scoredAt, 40);
+          }
+          void updateDoc(doc(db, 'analysisCalls', rec.id), patch).catch(() => {});
+        }
+      }
+      return updatedDocs.length;
+    },
+    [user]
+  );
+
   const exportBackupJson = () => {
     const payload = buildBackupPayload({
       theme,
@@ -1747,6 +1954,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         projects,
         saveArtifact,
         deleteArtifact,
+        analysisCalls,
+        logAnalysisCall,
+        applyTrackCallQuotes,
       }}
     >
       {children}

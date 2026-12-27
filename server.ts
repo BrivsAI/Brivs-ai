@@ -94,7 +94,11 @@ import {
   verifyStripeWebhookSignature,
   type StripeWebhookEvent,
 } from './server/stripeBilling.ts';
-import { AnalysisTrackRecord } from './server/analysisTrackRecord.ts';
+import {
+  AnalysisTrackRecord,
+  resolveTrackRecordAccess,
+  type TrackOutcome,
+} from './server/analysisTrackRecord.ts';
 import { analyzeMarketData, type MarketCandle } from './src/utils/tradingEngine.ts';
 import { normalizeSymbolInput } from './src/utils/chartMath.ts';
 
@@ -108,7 +112,10 @@ const aiSemaphore = new ConcurrencySemaphore(6, 20);
 const marketSemaphore = new ConcurrencySemaphore(6, 18);
 const publicIpLimiter = new SlidingWindowIpLimiter(5000);
 const stripeStore = new StripeBillingStore();
-const trackRecord = new AnalysisTrackRecord(250);
+const trackRecord = new AnalysisTrackRecord(250, {
+  minMovePct: 0.5,
+  snapshotPath: process.env.TRACK_RECORD_PATH || path.resolve(process.cwd(), '.brivs-data', 'track-record.json'),
+});
 const MARKET_DATA_TIMEOUT_MS = Math.min(20_000, Math.max(2_000, Number(process.env.MARKET_DATA_TIMEOUT_MS || 8000)));
 const MARKET_INTRADAY_TTL_MS = 20_000;
 const MARKET_DAILY_TTL_MS = 60_000;
@@ -1842,6 +1849,7 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           confidence: validated.data.confidence.level,
           provider: gwResult.provider,
           keyLevels: validated.data.keyLevels.map((k) => ({ type: k.type, price: k.price })),
+          ownerUid: guard.verifiedUser?.uid,
         });
 
         const reply = formatStructuredAnalysisMarkdown(validated.data);
@@ -1886,6 +1894,7 @@ Give a concise ${safeRisk}% risk-sizing reminder and one behavioral rule to foll
           confidence: fallbackStructured.confidence.level,
           provider: 'quant_fallback',
           keyLevels: fallbackStructured.keyLevels.map((k) => ({ type: k.type, price: k.price })),
+          ownerUid: guard.verifiedUser?.uid,
         });
         const reply = formatStructuredAnalysisMarkdown(fallbackStructured);
         analyticsTracker.recordError();
@@ -3428,9 +3437,117 @@ Give a clear, specific, actionable answer based directly on what is visible on s
     return chartResult;
   }
 
-  app.get('/api/market/track-record', (req: Request, res: Response) => {
-    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;
-    res.json({ ok: true, ...trackRecord.summary(symbol) });
+  app.get('/api/market/track-record', async (req: Request, res: Response) => {
+    let tier: EffectiveTier = 'Guest';
+    if (req.headers.authorization) {
+      try {
+        const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+        if (verified) {
+          const resolved = await resolveVerifiedUserTier(verified);
+          tier = resolved.tier;
+        }
+      } catch {
+        tier = 'Guest';
+      }
+    }
+    const planKey = normalizePlanKey(tier);
+    const access = resolveTrackRecordAccess(planKey);
+    const symbol = typeof req.query.symbol === 'string' && req.query.symbol.trim()
+      ? normalizeSymbolInput(req.query.symbol)
+      : undefined;
+    const timeframe = typeof req.query.timeframe === 'string' && req.query.timeframe.trim()
+      ? req.query.timeframe.trim()
+      : undefined;
+    const rawOutcome = typeof req.query.outcome === 'string' ? req.query.outcome.trim().toLowerCase() : 'all';
+    const outcome: TrackOutcome | 'all' =
+      rawOutcome === 'hit' || rawOutcome === 'miss' || rawOutcome === 'pending' || rawOutcome === 'neutral'
+        ? rawOutcome
+        : 'all';
+
+    const summary = trackRecord.summary({
+      symbol,
+      timeframe,
+      outcome,
+      limit: access.rowLimit,
+      includeBreakdowns: access.includeBreakdowns,
+    });
+
+    res.json({
+      ok: true,
+      tier: planKey,
+      accessLevel: access.accessLevel,
+      canRescore: access.canRescore,
+      canExport: access.canExport,
+      ...summary,
+    });
+  });
+
+  app.post('/api/market/track-record/rescore', async (req: Request, res: Response) => {
+    const ipCheck = publicIpLimiter.check(`track-rescore:${req.ip || 'unknown'}`, 8, 60_000);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
+      res.status(429).json({ error: 'Please wait a moment before re-scoring again.' });
+      return;
+    }
+    let tier: EffectiveTier = 'Guest';
+    if (req.headers.authorization) {
+      try {
+        const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+        if (verified) {
+          const resolved = await resolveVerifiedUserTier(verified);
+          tier = resolved.tier;
+        }
+      } catch {
+        tier = 'Guest';
+      }
+    }
+    const planKey = normalizePlanKey(tier);
+    const access = resolveTrackRecordAccess(planKey);
+    if (!access.canRescore) {
+      res.status(403).json({
+        error: 'Live batch re-scoring is included on Pro, Ultimate, and Admin plans.',
+        upgradeRequired: true,
+      });
+      return;
+    }
+
+    const extraSymbols = Array.isArray(req.body?.symbols)
+      ? req.body.symbols
+          .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s: string) => normalizeSymbolInput(s))
+      : [];
+    const targetSymbols = Array.from(new Set([...trackRecord.getTrackedSymbols(12), ...extraSymbols])).slice(0, 14);
+    const quotes: Record<string, number> = {};
+
+    await Promise.all(
+      targetSymbols.map(async (sym) => {
+        try {
+          const result = await fetchYahooChartCandles(sym, '5d', '1d');
+          const price = Number(result.regularMarketPrice);
+          if (Number.isFinite(price) && price > 0) {
+            quotes[String(result.symbol || sym).toUpperCase()] = price;
+          }
+        } catch {
+          // Keep previously scored prices if a single symbol quote fails
+        }
+      })
+    );
+
+    const summary = trackRecord.summary({
+      limit: access.rowLimit,
+      includeBreakdowns: access.includeBreakdowns,
+    });
+
+    res.json({
+      ok: true,
+      tier: planKey,
+      accessLevel: access.accessLevel,
+      canRescore: access.canRescore,
+      canExport: access.canExport,
+      quotes,
+      updatedSymbols: Object.keys(quotes).length,
+      ...summary,
+    });
   });
 
   app.get('/api/market/search', async (req: Request, res: Response) => {

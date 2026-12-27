@@ -38,10 +38,12 @@ import {
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
 import { MarketTerminal } from './MarketTerminal';
+import { TrackRecordDesk } from './TrackRecordDesk';
 
 type TradingTab =
   | 'analyzer'
   | 'playbook'
+  | 'trackrecord'
   | 'scanner'
   | 'backtest'
   | 'options'
@@ -631,7 +633,8 @@ function EquityCurveSvg({
 }
 
 export function TradingWorkspace() {
-  const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage, isAdmin, plan, subscriptionStatus } = useWorkspace();
+  const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage, isAdmin, plan, subscriptionStatus, setActiveView } = useWorkspace();
+  const [terminalOverrideSymbol, setTerminalOverrideSymbol] = useState<string | undefined>(undefined);
 
   const hasFullSuiteEntitlement =
     isAdmin || (subscriptionStatus === 'active' && (plan === 'Pro' || plan === 'Ultimate'));
@@ -669,7 +672,9 @@ export function TradingWorkspace() {
     }
     if (next === 'simple') {
       setTab((prev) =>
-        prev === 'analyzer' || prev === 'scanner' || prev === 'journal' ? prev : 'analyzer'
+        prev === 'analyzer' || prev === 'scanner' || prev === 'journal' || prev === 'trackrecord'
+          ? prev
+          : 'analyzer'
       );
     }
   }, []);
@@ -1382,15 +1387,16 @@ export function TradingWorkspace() {
   };
 
   const ALL_TABS: Array<{ id: TradingTab; label: string }> = [
-    { id: 'analyzer', label: 'Market Terminal' },
-    { id: 'playbook', label: 'AI Playbook & Signals' },
-    { id: 'scanner', label: 'Live Scanner' },
-    { id: 'backtest', label: 'Backtest Lab' },
-    { id: 'options', label: 'Options Lab' },
-    { id: 'montecarlo', label: 'Monte Carlo & Kelly' },
-    { id: 'risk', label: 'Position & Risk' },
-    { id: 'journal', label: 'Paper Journal' },
-    { id: 'watchlist', label: 'Watchlist & Plan' },
+    { id: 'analyzer', label: 'Terminal' },
+    { id: 'playbook', label: 'Playbook' },
+    { id: 'trackrecord', label: 'Track Record' },
+    { id: 'scanner', label: 'Scanner' },
+    { id: 'backtest', label: 'Backtest' },
+    { id: 'options', label: 'Options' },
+    { id: 'montecarlo', label: 'Monte Carlo' },
+    { id: 'risk', label: 'Risk' },
+    { id: 'journal', label: 'Journal' },
+    { id: 'watchlist', label: 'Watchlist' },
   ];
 
   const SIMPLE_TABS: Array<{ id: TradingTab; label: string }> = [
@@ -1407,7 +1413,7 @@ export function TradingWorkspace() {
       className={
         isTerminalTab
           ? 'w-full min-w-0 px-2.5 sm:px-4 py-2 space-y-2'
-          : 'max-w-6xl mx-auto px-6 py-8 space-y-6'
+          : 'max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6'
       }
     >
       <div className={isTerminalTab ? 'w-full min-w-0' : 'space-y-3'}>
@@ -1448,7 +1454,7 @@ export function TradingWorkspace() {
           <div className="flex items-center gap-2 shrink-0">
             {experienceMode === 'simple' && (
               <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
-                3 core views · switch to Pro for 9 desks
+                3 core views · switch to Pro for 10 desks
               </span>
             )}
             <div
@@ -1489,8 +1495,10 @@ export function TradingWorkspace() {
       {tab === 'analyzer' && (
         <div className="space-y-3">
           <MarketTerminal
+            externalSymbol={terminalOverrideSymbol}
             onSummaryChange={handleTerminalSummaryChange}
             onSwitchTab={(t) => setTab(t)}
+            onOpenTrackRecord={() => setTab('trackrecord')}
           />
 
           {/* Compact Utility Strip below terminal hero */}
@@ -2472,6 +2480,18 @@ export function TradingWorkspace() {
             </>
           )}
         </div>
+      )}
+
+      {/* TAB: AI ANALYSIS TRACK RECORD */}
+      {tab === 'trackrecord' && (
+        <TrackRecordDesk
+          onOpenSymbol={(sym) => {
+            setTerminalOverrideSymbol(sym);
+            setLiveSymbol(sym);
+            setTab('analyzer');
+          }}
+          onUpgrade={() => setActiveView('plans')}
+        />
       )}
 
       {/* TAB: LIVE MARKET SCANNER */}
