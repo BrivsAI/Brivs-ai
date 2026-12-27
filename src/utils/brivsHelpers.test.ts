@@ -39,27 +39,27 @@ test('access code generation, masking, and SHA-256 hashing are deterministic', a
   assert.equal(hashA, hashB);
 });
 
-test('getPlanDefinition returns $10/$25/$50/$250yr pricing and handles legacy Starter tier', () => {
+test('getPlanDefinition returns $10/$25/$50/$75 pricing and handles legacy Starter tier', () => {
   assert.equal(getPlanDefinition('Free').monthlyMessages, 12);
   assert.equal(getPlanDefinition('Standard').priceUsd, 10);
   assert.equal(getPlanDefinition('Starter').priceUsd, 10);
   assert.equal(normalizePlanTier('Starter'), 'Standard');
   assert.equal(getPlanDefinition('Pro').priceUsd, 25);
   assert.equal(getPlanDefinition('Ultimate').priceUsd, 50);
-  assert.equal(getPlanDefinition('Team').priceUsd, 250);
+  assert.equal(getPlanDefinition('Team').priceUsd, 75);
   assert.equal(normalizePlanTier('Team'), 'Team');
-  assert.equal(getPlanMonthlyMrrUsd('Team'), 20.83);
+  assert.equal(getPlanMonthlyMrrUsd('Team'), 75);
 });
 
-test('renewal date helpers compute annual/monthly renewals and days remaining', () => {
+test('renewal date helpers compute monthly renewals and days remaining', () => {
   const startMs = Date.UTC(2026, 11, 27);
   assert.equal(computeDefaultRenewalIso('Free', startMs), null);
-  const monthlyIso = computeDefaultRenewalIso('Pro', startMs);
-  assert.ok(monthlyIso && monthlyIso.startsWith('2027-01-27'));
-  const annualIso = computeDefaultRenewalIso('Team', startMs);
-  assert.ok(annualIso && annualIso.startsWith('2027-12-27'));
-  assert.equal(daysUntilRenewal(annualIso, startMs), 365);
-  assert.match(formatRenewalDate(annualIso), /2027/);
+  const proIso = computeDefaultRenewalIso('Pro', startMs);
+  assert.ok(proIso && proIso.startsWith('2027-01-27'));
+  const teamIso = computeDefaultRenewalIso('Team', startMs);
+  assert.ok(teamIso && teamIso.startsWith('2027-01-27'));
+  assert.equal(daysUntilRenewal(teamIso, startMs), 31);
+  assert.match(formatRenewalDate(teamIso), /2027/);
   assert.equal(formatRenewalDate(null), 'No renewal date');
 });
 
@@ -84,7 +84,7 @@ test('computeAdminRevenueSummary computes MRR, pipeline, conversion, and exclude
   assert.equal(summary.totalUsers, 5);
   assert.equal(summary.paidUsers, 3);
   assert.equal(summary.pendingPassUsers, 1);
-  assert.equal(summary.mrrUsd, 55.83);
+  assert.equal(summary.mrrUsd, 110);
   assert.equal(summary.approvedRevenueUsd, 35);
   assert.equal(summary.pendingPipelineUsd, 50);
   assert.equal(summary.conversionRatePct, 60);

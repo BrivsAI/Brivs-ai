@@ -392,7 +392,7 @@ export function AdminWorkspace() {
             </h1>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Track Venmo (@{VENMO_HANDLE}) subscriptions ($10 / $25 / $50 · Team $250/yr), manage members, generate promo codes, and monitor live AI usage.
+            Track Venmo (@{VENMO_HANDLE}) subscriptions ($10 / $25 / $50 / $75), manage members, generate promo codes, and monitor live AI usage.
           </p>
         </div>
 
@@ -856,7 +856,7 @@ export function AdminWorkspace() {
                           <option value="Standard">Standard ($10)</option>
                           <option value="Pro">Pro ($25)</option>
                           <option value="Ultimate">Ultimate ($50)</option>
-                          <option value="Team">Team ($250/yr)</option>
+                          <option value="Team">Team ($75/mo)</option>
                         </select>
                       </td>
                       <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
@@ -920,7 +920,7 @@ export function AdminWorkspace() {
                 <option value="Standard">Standard ($10)</option>
                 <option value="Pro">Pro ($25)</option>
                 <option value="Ultimate">Ultimate ($50)</option>
-                <option value="Team">Team ($250/yr)</option>
+                <option value="Team">Team ($75/mo)</option>
               </select>
             </label>
 

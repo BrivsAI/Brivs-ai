@@ -268,7 +268,7 @@ export function PlansWorkspace() {
       const alertDone = result.notifiedChannels.length > 0;
       const receiptMailto = buildFeedbackMailto(
         `BRIVS AI Venmo Payment (${checkoutPlan}) · ${submittedRef}`,
-        `Plan: ${checkoutPlan} ($${selectedCheckoutDef.priceUsd}${selectedCheckoutDef.tier === 'Team' ? '/yr' : '/mo'})\nVenmo Handle: ${submittedHandle}\nReference: ${submittedRef}\nAccount Email: ${user?.email || ''}`
+        `Plan: ${checkoutPlan} ($${selectedCheckoutDef.priceUsd}/mo)\nVenmo Handle: ${submittedHandle}\nReference: ${submittedRef}\nAccount Email: ${user?.email || ''}`
       );
       setVenmoMessage({
         type: 'ok',
@@ -379,7 +379,7 @@ export function PlansWorkspace() {
         <div className="md:col-span-7 bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Current Plan &amp; Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier === 'Team' ? 'Team Annual' : currentDef.tier})
+              Current Plan &amp; Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier})
             </h2>
             <span
               className={`text-xs whitespace-nowrap ${
@@ -402,7 +402,7 @@ export function PlansWorkspace() {
             <div>
               <p className="text-slate-500 dark:text-slate-400">Current Plan</p>
               <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                {isAdmin ? 'Creator Admin' : currentDef.tier === 'Team' ? 'Team Annual ($250/yr)' : currentDef.tier}
+                {isAdmin ? 'Creator Admin' : currentDef.tier === 'Team' ? 'Team ($75/mo)' : currentDef.tier}
               </p>
             </div>
             <div>
@@ -537,8 +537,6 @@ export function PlansWorkspace() {
                     <span>
                       {stripeBusyPlan === item.tier
                         ? 'Redirecting…'
-                        : item.tier === 'Team'
-                        ? `Pay ${item.priceLabel}/yr with Card`
                         : `Pay ${item.priceLabel}/mo with Card`}
                     </span>
                   </button>
@@ -615,7 +613,7 @@ export function PlansWorkspace() {
                 <th className="py-3 px-3 font-medium text-center">Standard ($10)</th>
                 <th className="py-3 px-3 font-semibold text-center text-blue-600 dark:text-blue-400">Pro ($25)</th>
                 <th className="py-3 px-3 font-medium text-center">Ultimate ($50)</th>
-                <th className="py-3 px-4 font-semibold text-center text-slate-900 dark:text-slate-100">Team ($250/yr)</th>
+                <th className="py-3 px-4 font-semibold text-center text-slate-900 dark:text-slate-100">Team ($75/mo)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-slate-700 dark:text-slate-300">
@@ -672,7 +670,7 @@ export function PlansWorkspace() {
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-blue-600" aria-hidden="true" />
                 <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                  Express Venmo Checkout · {selectedCheckoutDef.tier} ({selectedCheckoutDef.priceLabel}{selectedCheckoutDef.tier === 'Team' ? '/yr' : '/mo'})
+                  Express Venmo Checkout · {selectedCheckoutDef.tier} ({selectedCheckoutDef.priceLabel}/mo)
                 </h2>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-400">

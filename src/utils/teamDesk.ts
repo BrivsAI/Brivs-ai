@@ -1,5 +1,5 @@
 export const TEAM_MAX_SEATS = 5;
-export const TEAM_ANNUAL_PRICE_USD = 250;
+export const TEAM_MONTHLY_PRICE_USD = 75;
 
 export interface TeamSeatMember {
   email: string;
@@ -80,7 +80,7 @@ export function addTeamSeat(
     return { ok: false, error: 'Enter a valid teammate email address.' };
   }
   if (current.length >= TEAM_MAX_SEATS) {
-    return { ok: false, error: `Team Annual includes up to ${TEAM_MAX_SEATS} seats. Remove a seat first.` };
+    return { ok: false, error: `Team includes up to ${TEAM_MAX_SEATS} seats. Remove a seat first.` };
   }
   if (current.some((s) => s.email.toLowerCase() === cleanEmail)) {
     return { ok: false, error: 'That teammate is already on your team roster.' };
@@ -126,6 +126,6 @@ export function buildTeamBriefingMarkdown(data: TeamWorkspaceData, dateLabel = n
       );
     }
   }
-  lines.push('---', '_Generated inside BRIVS AI Team Annual ($250/yr) — educational desk prep, not financial advice._');
+  lines.push('---', '_Generated inside BRIVS AI Team ($75/mo) — educational desk prep, not financial advice._');
   return lines.join('\n');
 }

@@ -16,7 +16,7 @@ import {
   buildTeamBriefingMarkdown,
   createDefaultTeamData,
   removeTeamSeat,
-  TEAM_ANNUAL_PRICE_USD,
+  TEAM_MONTHLY_PRICE_USD,
   TEAM_MAX_SEATS,
   type TeamPlaybookSetup,
   type TeamWorkspaceData,
@@ -144,7 +144,7 @@ export function TeamDesk({ onOpenSymbol }: TeamDeskProps) {
             </h2>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl">
-            Included with Team Annual (${TEAM_ANNUAL_PRICE_USD}/yr · ~$20.83/mo). Coordinate up to {TEAM_MAX_SEATS} seats, share trade setups with clear invalidations, and export a daily desk briefing in one click.
+            Included with Team (${TEAM_MONTHLY_PRICE_USD}/mo · $15/seat). Coordinate up to {TEAM_MAX_SEATS} seats, share trade setups with clear invalidations, and export a daily desk briefing in one click.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -177,10 +177,10 @@ export function TeamDesk({ onOpenSymbol }: TeamDeskProps) {
             <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-0.5">
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Preview Mode — Upgrade to Team Annual ($250/yr)
+                Preview Mode — Upgrade to Team ($75/mo)
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Unlock 5 team seats, priority 6,000 messages &amp; 1,200 analyses/mo, and full shared desk playbooks for one flat yearly price.
+                Unlock 5 team seats ($15/seat), priority 6,000 messages &amp; 1,200 analyses/mo, and full shared desk playbooks on one simple monthly plan.
               </p>
             </div>
           </div>
@@ -189,7 +189,7 @@ export function TeamDesk({ onOpenSymbol }: TeamDeskProps) {
             onClick={() => setActiveView('plans')}
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap self-start sm:self-center"
           >
-            View Team Annual ($250/yr)
+            View Team ($75/mo)
           </button>
         </div>
       )}

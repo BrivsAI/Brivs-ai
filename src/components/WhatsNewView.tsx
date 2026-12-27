@@ -2,110 +2,95 @@ import React, { useState } from 'react';
 import { ArrowLeft, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 
-type ChangelogCategory = 'All' | 'Trading' | 'Design' | 'Platform';
+type UpdateCategory = 'All' | 'Trading' | 'Teams & Plans' | 'Experience';
 
-interface ChangelogEntry {
+interface UpdateCard {
   id: string;
-  category: Exclude<ChangelogCategory, 'All'>;
+  category: Exclude<UpdateCategory, 'All'>;
   title: string;
   summary: string;
-  items: string[];
-  target?: { kind: 'view'; view: 'chat' | 'trading' | 'research' | 'plans' } | { kind: 'tab'; tab: string };
+  highlights: string[];
+  target?: { kind: 'view'; view: 'chat' | 'trading' | 'plans' } | { kind: 'tab'; tab: string };
   ctaLabel?: string;
 }
 
-const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+const UPDATES: UpdateCard[] = [
   {
-    id: 'team-plans-tour',
-    category: 'Platform',
-    title: 'Team Annual Plan, Renewal Tracking & Quick Film Tour',
-    summary: 'New ways to collaborate with your trading desk, track your membership at a glance, and explore BRIVS AI faster on your first visit.',
-    items: [
-      'Updated plans: Standard ($10/mo), Pro ($25/mo), Ultimate ($50/mo), and Team Annual ($250/yr · ~$20.83/mo) with up to 5 seats.',
-      'Team Hub featuring a Shared Desk Playbook, seat roster management, and one-click Daily Desk Briefing Markdown export.',
-      'Current plan, next renewal date, and days remaining displayed clearly inside Plans & Usage.',
-      'Smoother timeout fallback messages across Chat, Market Terminal, and Live Lens so you never lose a prompt or waste quota.',
-      'Short, skippable film tour showcasing key tools with play/pause controls and instant skip.',
+    id: 'team-hub-plans',
+    category: 'Teams & Plans',
+    title: 'Team Plan ($75/mo) & Shared Team Hub',
+    summary: 'Collaborate with up to 5 seats at $15/seat with shared setups, daily briefings, and clear plan renewal tracking.',
+    highlights: [
+      'Simple monthly lineup: Standard ($10/mo), Pro ($25/mo), Ultimate ($50/mo), and Team ($75/mo for 5 seats).',
+      'Shared Desk Playbook to post trade ideas with entry, target, invalidation, and one-click Open Chart links.',
+      'One-click Daily Desk Briefing copy and Markdown export for your group.',
+      'Current plan, next renewal date, and days remaining right inside Plans & Usage.',
     ],
     target: { kind: 'view', view: 'plans' },
     ctaLabel: 'View Plans',
   },
   {
-    id: 'live-lens-paper',
+    id: 'live-lens',
     category: 'Trading',
-    title: 'Live Lens & Custom Paper Trading Balances',
-    summary: 'Live Lens is now front and center alongside flexible starting balances for risk-free practice trading.',
-    items: [
-      'Live Lens added to the main sidebar and trading bar with one-click Share PNG cards, frame comparison, Challenge this read, and Paper Trade shortcuts.',
-      'Custom Paper Trading starting equity presets ($1k to $1M) plus any custom dollar balance ($100–$100M).',
-      'Smoother tab switching so opening a new tab keeps you right where you intended.',
+    title: 'Live Lens & Instant Frame Analysis',
+    summary: 'Keep your charts on screen and get real-time reads, comparisons, and quick jumps straight into execution.',
+    highlights: [
+      'Access Live Lens right from the main sidebar and trading bar.',
+      'Compare frames side-by-side to spot shifting momentum and levels.',
+      'Share PNG snapshots, challenge a read, or jump directly to Paper Trade.',
     ],
     target: { kind: 'tab', tab: 'livelens' },
     ctaLabel: 'Open Live Lens',
   },
   {
-    id: 'paper-oled-polish',
+    id: 'paper-trading',
     category: 'Trading',
-    title: 'Paper Trading Desk, Key Levels & OLED Black Theme',
-    summary: 'A cleaner look across desktop and mobile with true black OLED mode, automatic daily levels, and built-in counter-argument checks.',
-    items: [
-      'Virtual Paper Trading desk with live equity tracking, Long/Short orders, and closed P&L history.',
-      'Auto-marked Previous Day High (PDH), Low (PDL), and Close (PDC) right on the live candlestick chart.',
-      'Challenge My Trade Idea button that argues the opposite side of your setup to check blind spots.',
-      'Automatic “Since last analysis” diff banner highlighting bias shifts, price moves, confidence changes, and new levels.',
-      'True black OLED theme, cleaner layout with secondary desks tucked under More, customizable home dashboard, and swipeable mobile watchlist charts.',
-      'Full JSON backup export and restore for your browser-saved data.',
+    title: 'Paper Trading with Custom Starting Equity',
+    summary: 'Practice sizing, entries, and exits risk-free using the account size that matches your goals.',
+    highlights: [
+      'Pick a preset balance ($1k to $1M) or enter any custom starting equity ($100–$100M).',
+      'Place Long and Short practice trades with live equity tracking and closed P&L history.',
     ],
     target: { kind: 'tab', tab: 'paper' },
     ctaLabel: 'Open Paper Trading',
   },
   {
-    id: 'replay-share-demo',
+    id: 'chart-tools',
     category: 'Trading',
-    title: 'Chart Replay Game, Share Cards & Instant Sample Read',
-    summary: 'Practice calling real market candles, download branded analysis snapshots, and try a live sample readout right away.',
-    items: [
-      'Chart Replay Game hides the next 5, 10, or 20 bars so you can call Up/Down, watch the reveal, and track streaks.',
-      'One-click Share button saves analysis as a clean PNG card with symbol and educational disclaimer.',
-      'Visual Help & Tool Guides with step-by-step screenshots and click-to-enlarge previews.',
-      'Try Sample Analysis button inside Market Terminal so new visitors can explore a complete readout immediately.',
+    title: 'Key Levels, Counter-Arguments & Replay Practice',
+    summary: 'Sharpen your reads with automatic daily reference lines, blind-spot checks, and candle replay drills.',
+    highlights: [
+      'Auto-marked Previous Day High (PDH), Low (PDL), and Close (PDC) on live charts.',
+      'Challenge My Trade Idea argues the opposite side of your setup before you commit.',
+      '“Since last analysis” diff banner highlights bias shifts, price moves, and updated levels.',
+      'Chart Replay Game hides upcoming bars so you can call Up/Down and track streaks.',
     ],
     target: { kind: 'tab', tab: 'replay' },
     ctaLabel: 'Play Chart Replay',
   },
   {
-    id: 'tradingview-help',
-    category: 'Platform',
-    title: 'TradingView Bridge & Searchable Tool Guides',
-    summary: 'Jump straight from any symbol to TradingView Supercharts, screeners, and calendars with automatic ticker mapping.',
-    items: [
-      'Auto-maps stocks, ETFs, crypto, FX, and futures directly into TradingView links.',
-      'Ready-to-paste Alert JSON builder for webhook workflows.',
-      'Searchable Help & Tool Guides covering every tool in the workspace.',
-    ],
-    target: { kind: 'tab', tab: 'tradingview' },
-    ctaLabel: 'Open TradingView Bridge',
-  },
-  {
-    id: 'track-record',
+    id: 'track-record-tradingview',
     category: 'Trading',
-    title: 'AI Analysis Track Record Scoreboard',
-    summary: 'Transparent hit and miss tracking for directional chart calls measured against real market moves.',
-    items: [
-      'Tracks Global Live and personal My Calls history with Hit Rate %, streaks, and average aligned move.',
-      'Ticker breakdowns, live re-scoring, and CSV export on paid tiers.',
+    title: 'Track Record Scoreboard & TradingView Bridge',
+    summary: 'Review past directional calls transparently and jump straight to your TradingView charts anytime.',
+    highlights: [
+      'Track Record logs hit rate, streaks, and ticker breakdowns against real market moves.',
+      'TradingView Bridge maps stocks, ETFs, crypto, FX, and futures with ready-to-paste Alert JSON.',
+      'One-click Share PNG cards export chart analysis with symbol and disclaimer.',
     ],
     target: { kind: 'tab', tab: 'trackrecord' },
     ctaLabel: 'View Track Record',
   },
   {
-    id: 'home-pulse',
-    category: 'Design',
-    title: 'Live Market Pulse & Cleaner Home Screen',
-    summary: 'A calmer starting workspace with live market readings ready as soon as you open BRIVS AI.',
-    items: [
-      'Live Market Pulse ticker row right on the home screen for quick, grounded chart reads.',
-      'Simplified Google Sign-In and smoother plan sync across devices.',
+    id: 'workspace-experience',
+    category: 'Experience',
+    title: 'OLED Black Theme, Quick Tour & Visual Guides',
+    summary: 'A cleaner, faster workspace tuned for both desktop and mobile with built-in help when you want it.',
+    highlights: [
+      'True black OLED theme, customizable home dashboard, and swipeable mobile watchlist charts.',
+      'Short, skippable film tour with real app previews you can replay anytime from the sidebar.',
+      'Visual Tool Guides with screenshots, instant sample reads, and calm timeout retry messages.',
+      'One-click JSON backup export and restore for your saved workspace data.',
     ],
     target: { kind: 'view', view: 'chat' },
     ctaLabel: 'Back to Chat',
@@ -114,13 +99,13 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
 
 export function WhatsNewView() {
   const { setActiveView, setPendingTradingTab } = useWorkspace();
-  const [filter, setFilter] = useState<ChangelogCategory>('All');
+  const [filter, setFilter] = useState<UpdateCategory>('All');
 
-  const visibleEntries = CHANGELOG_ENTRIES.filter(
+  const visibleUpdates = UPDATES.filter(
     (entry) => filter === 'All' || entry.category === filter
   );
 
-  const handleOpenTarget = (entry: ChangelogEntry) => {
+  const handleOpenTarget = (entry: UpdateCard) => {
     if (!entry.target) return;
     if (entry.target.kind === 'tab') {
       setPendingTradingTab(entry.target.tab);
@@ -148,17 +133,17 @@ export function WhatsNewView() {
               What&apos;s New
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              New features and improvements available in BRIVS AI.
+              Features and upgrades ready to use across BRIVS AI.
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 self-start">
-            {(['All', 'Trading', 'Design', 'Platform'] as ChangelogCategory[]).map((cat) => (
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 self-start">
+            {(['All', 'Trading', 'Teams & Plans', 'Experience'] as UpdateCategory[]).map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setFilter(cat)}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   filter === cat
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -171,8 +156,8 @@ export function WhatsNewView() {
         </div>
       </div>
 
-      <div className="space-y-5">
-        {visibleEntries.map((entry) => (
+      <div className="grid grid-cols-1 gap-4">
+        {visibleUpdates.map((entry) => (
           <article
             key={entry.id}
             className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
@@ -205,8 +190,8 @@ export function WhatsNewView() {
               )}
             </div>
 
-            <ul className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              {entry.items.map((item, idx) => (
+            <ul className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+              {entry.highlights.map((item, idx) => (
                 <li
                   key={idx}
                   className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed"

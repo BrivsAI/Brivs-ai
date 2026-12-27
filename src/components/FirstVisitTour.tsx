@@ -67,10 +67,10 @@ const FILM_CHAPTERS: FilmChapter[] = [
   },
   {
     durationSec: 6,
-    tag: '04 · Team Annual',
+    tag: '04 · Team Plan',
     title: 'Built for desks, teams & daily prep',
     caption:
-      'Collaborate with up to 5 seats in Team Hub ($250/yr) using shared playbooks, renewal tracking, and one-click desk briefings.',
+      'Collaborate with up to 5 seats in Team Hub ($75/mo · $15/seat) using shared playbooks, renewal tracking, and one-click desk briefings.',
     image: '/guides/plans.jpg',
     actionLabel: 'View Plans',
     onAction: ({ setActiveView }) => setActiveView('plans'),

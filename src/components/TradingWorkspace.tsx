@@ -1481,7 +1481,7 @@ export function TradingWorkspace() {
   ];
 
   const MORE_TABS: Array<{ id: TradingTab; label: string; proOnly?: boolean }> = [
-    { id: 'team', label: 'Team Hub ($250/yr)' },
+    { id: 'team', label: 'Team Hub ($75/mo)' },
     { id: 'tradingview', label: 'TradingView' },
     { id: 'playbook', label: 'Playbook', proOnly: true },
     { id: 'backtest', label: 'Backtest', proOnly: true },
@@ -4370,7 +4370,7 @@ export function TradingWorkspace() {
           }}
         />
       )}
-      {/* TAB: TEAM HUB ($250/yr Annual Plan Feature) */}
+      {/* TAB: TEAM HUB ($75/mo Plan Feature) */}
       {tab === 'team' && (
         <TeamDesk
           onOpenSymbol={(sym) => {

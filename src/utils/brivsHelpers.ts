@@ -44,7 +44,6 @@ export function normalizePlanTier(raw?: string | null): PaidPlanTier | 'Free' {
 
 export function getPlanMonthlyMrrUsd(tier: PaidPlanTier | 'Free'): number {
   if (tier === 'Free') return 0;
-  if (tier === 'Team') return Math.round((PLAN_CONFIG.Team.priceUsd / 12) * 100) / 100;
   return getPlanDefinition(tier).priceUsd;
 }
 
@@ -52,11 +51,7 @@ export function computeDefaultRenewalIso(plan: PlanTier, fromMs = Date.now()): s
   const norm = normalizePlanTier(plan);
   if (norm === 'Free') return null;
   const d = new Date(fromMs);
-  if (norm === 'Team') {
-    d.setUTCFullYear(d.getUTCFullYear() + 1);
-  } else {
-    d.setUTCMonth(d.getUTCMonth() + 1);
-  }
+  d.setUTCMonth(d.getUTCMonth() + 1);
   return d.toISOString();
 }
 
@@ -151,14 +146,14 @@ export const PLAN_CATALOG: PlanDefinition[] = [
   },
   {
     tier: 'Team',
-    audience: 'Best value for small teams (5 seats)',
+    audience: 'For small desks & teams (5 seats)',
     priceUsd: PLAN_CONFIG.Team.priceUsd,
     priceLabel: `$${PLAN_CONFIG.Team.priceUsd}`,
-    cadence: 'per year (~$20.83/mo)',
+    cadence: 'per month ($15/seat)',
     monthlyMessages: PLAN_CONFIG.Team.monthlyMessages,
     monthlyAnalyses: PLAN_CONFIG.Team.monthlyAnalyses,
     highlights: [
-      'Up to 5 team seats under one annual plan (saves 58%+ vs Ultimate)',
+      'Up to 5 team seats under one plan (70% off vs 5× Ultimate)',
       'Exclusive Team Hub: Shared Playbook & trade setup boards',
       'One-click Daily Desk Briefing Markdown export for your team',
       `${PLAN_CONFIG.Team.monthlyAnalyses.toLocaleString()} chart reads/mo · ${PLAN_CONFIG.Team.monthlyMessages.toLocaleString()} messages/mo`,
@@ -272,7 +267,7 @@ Prepared: December 2026
 
 Key Goals:
 1. Keep onboarding effortless for everyday friends and first-time AI users — no installations, no API keys, no technical jargon.
-2. Offer straightforward Venmo (@Brivs44) membership plans: Standard ($10/mo), Pro ($25/mo), Ultimate ($50/mo), and Team Annual ($250/yr).
+2. Offer straightforward Venmo (@Brivs44) membership plans: Standard ($10/mo), Pro ($25/mo), Ultimate ($50/mo), and Team ($75/mo).
 3. Give buyers an Instant 24h Access Pass on first Venmo request so nobody waits all day.
 
 Open Questions:

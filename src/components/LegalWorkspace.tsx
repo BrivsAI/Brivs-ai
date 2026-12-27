@@ -139,7 +139,7 @@ export function LegalWorkspace() {
                 3. Plans, Billing &amp; Cancellation
               </h2>
               <p>
-                Paid plans (Standard $10/mo, Pro $25/mo, Ultimate $50/mo, and Team Annual $250/yr) renew monthly or annually when subscribed through hosted checkout. You can cancel anytime from the billing portal; access continues through the end of your current billing period. If a payment fails or is refunded, paid limits revert to the Free tier.
+                Paid plans (Standard $10/mo, Pro $25/mo, Ultimate $50/mo, and Team $75/mo) renew monthly when subscribed through hosted checkout. You can cancel anytime from the billing portal; access continues through the end of your current billing period. If a payment fails or is refunded, paid limits revert to the Free tier.
               </p>
             </section>
 

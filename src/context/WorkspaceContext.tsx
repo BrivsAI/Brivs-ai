@@ -656,7 +656,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         } else {
           setRenewalDate(null);
         }
-        setBillingCycle(normalizedProfPlan === 'Team' ? 'annual' : 'monthly');
+        setBillingCycle('monthly');
 
         if (isAdminAccount) {
           setPlanState('Ultimate');
@@ -1076,7 +1076,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setPlanState(data.tier);
         setSubscriptionStatus('active');
         setHasProvisionalPassActive(false);
-        if (data.tier === 'Team') setBillingCycle('annual');
+        if (data.tier === 'Team') setBillingCycle('monthly');
       }
       if (typeof data.messagesUsed === 'number') {
         setMessagesUsed((prev) => Math.max(prev, data.messagesUsed!));

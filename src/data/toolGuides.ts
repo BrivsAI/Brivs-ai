@@ -255,7 +255,7 @@ export const TOOL_GUIDES: ToolGuideItem[] = [
     steps: [
       'Click Sign in in the header to link your Google account.',
       'Check Saved locally / Cloud synced in the sidebar footer anytime to back up JSON data.',
-      'Compare Free, Standard ($10), Pro ($25), Ultimate ($50), and Team ($250/yr) plans inside Plans & Usage.',
+      'Compare Free, Standard ($10), Pro ($25), Ultimate ($50), and Team ($75) plans inside Plans & Usage.',
     ],
     tip: 'Even before signing in, your workspace auto-saves safely on this device.',
     target: { kind: 'view', view: 'plans' },
