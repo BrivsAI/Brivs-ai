@@ -120,51 +120,47 @@ function isExplicitVideoGenerationPrompt(text: string): boolean {
 
 const STARTER_ACTIONS: Array<{ label: string; sub: string; prompt: string; mode?: ComposerMode }> = [
   {
-    label: 'Explain SPY trend',
-    sub: 'Chart & indicators',
-    prompt: 'Explain how moving averages and RSI work together to read a trend on SPY.',
+    label: 'Analyze SPY setup',
+    sub: 'Trend, levels & RSI',
+    prompt: 'Break down what to look for on SPY right now using moving averages, RSI, and key support/resistance levels.',
   },
   {
-    label: 'Make a promo video',
-    sub: 'Instant motion reel',
-    prompt: 'A bold 12-second launch promo video for a minimalist productivity app with crisp typography',
-    mode: 'video',
+    label: 'Pre-market checklist',
+    sub: 'Risk & execution plan',
+    prompt: 'Give me a disciplined 5-point pre-market trading checklist with strict position sizing and stop-loss rules.',
   },
   {
-    label: 'Create a brand logo',
-    sub: 'Downloadable PNG / SVG',
-    prompt: 'Draw a minimalist geometric gold and slate crest logo for Brivs Studio.',
-    mode: 'image',
+    label: 'Compare NVDA vs AMD',
+    sub: 'Momentum & catalysts',
+    prompt: 'Compare NVDA and AMD as swing-trade setups: what key catalysts, volatility risks, and price levels matter most?',
   },
   {
-    label: 'Draft launch plan',
-    sub: 'Actionable 14-day roadmap',
-    prompt: 'Create a focused 14-day launch plan for a small digital product with clear daily steps.',
+    label: 'Plan my day',
+    sub: 'Everyday AI assistant',
+    prompt: 'Help me build a clean, focused plan for today around my top 3 priorities.',
   },
 ];
 
 const PROMPT_LIBRARY: Array<{ category: string; title: string; prompt: string; mode?: ComposerMode }> = [
-  {
-    category: 'Video',
-    title: 'Product Launch Reel',
-    prompt: 'Create a sleek 12-second vertical promo video announcing a new AI workspace with calm dark visuals and bold headlines.',
-    mode: 'video',
-  },
-  {
-    category: 'Video',
-    title: 'Weekly Market Recap',
-    prompt: 'Make a crisp 12-second recap video covering trend direction, volatility, and key support levels.',
-    mode: 'video',
-  },
   {
     category: 'Trading',
     title: 'Pre-Market Checklist',
     prompt: 'Give me a disciplined 5-point pre-market checklist for swing trading equities with strict risk rules.',
   },
   {
-    category: 'Brand',
-    title: 'Product Launch Plan',
-    prompt: 'Create a 14-day launch roadmap for my new digital product with daily outreach and content steps.',
+    category: 'Trading',
+    title: 'Trade Post-Mortem',
+    prompt: 'Walk me through a structured post-trade review covering entry thesis, execution, risk sizing, and one lesson to keep.',
+  },
+  {
+    category: 'Trading',
+    title: 'Risk Sizing Check',
+    prompt: 'Explain how to size a trade risking 1% of a $5,000 account with a 4% stop loss and a 2.5R target.',
+  },
+  {
+    category: 'Research',
+    title: 'Earnings Game Plan',
+    prompt: 'Build a concise pre-earnings checklist covering implied move, key revenue drivers, and post-report scenarios.',
   },
   {
     category: 'Writing',
@@ -173,7 +169,7 @@ const PROMPT_LIBRARY: Array<{ category: string; title: string; prompt: string; m
   },
   {
     category: 'Visuals',
-    title: 'Geometric Brand Crest',
+    title: 'Clean Chart Graphic',
     prompt: 'Create a minimalist geometric crest logo with deep navy, gold, and crisp white accents.',
     mode: 'image',
   },
@@ -1335,11 +1331,16 @@ export function ChatWorkspace() {
                 {greeting}
               </h1>
               <p className="text-sm md:text-[15px] text-slate-500 dark:text-slate-400">
-                Chat, analyze videos &amp; files, or generate images and motion videos.
+                Live market intelligence, charts, and a fast AI assistant for everyday work.
               </p>
             </div>
 
             {composer}
+
+            <LiveMarketPulse
+              onAskTicker={(prompt) => void sendMessage(prompt, undefined, 'chat')}
+              onOpenMarkets={() => setActiveView('trading')}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
               {STARTER_ACTIONS.map((item) => (
@@ -1358,11 +1359,6 @@ export function ChatWorkspace() {
                 </button>
               ))}
             </div>
-
-            <LiveMarketPulse
-              onAskTicker={(prompt) => void sendMessage(prompt, undefined, 'chat')}
-              onOpenMarkets={() => setActiveView('trading')}
-            />
 
             {errorMsg && (
               <div

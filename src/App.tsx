@@ -70,34 +70,22 @@ interface ToolEntry {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const TOOL_GROUPS: Array<{ title: string; items: ToolEntry[] }> = [
-  {
-    title: 'Markets',
-    items: [
-      { id: 'trading', label: 'Market Workspace', hint: 'Live chart, AI analyst & backtest', icon: BarChart3 },
-    ],
-  },
-  {
-    title: 'Write & Create',
-    items: [
-      { id: 'make', label: 'Make Something', hint: 'Plans, concepts & copy', icon: Hammer },
-      { id: 'images', label: 'Media Studio', hint: 'Images, motion videos & reels', icon: Image },
-      { id: 'hub', label: 'Notes, Email & Ops', hint: 'Smart notes & proposals', icon: Briefcase },
-      { id: 'workflows', label: 'Get Things Done', hint: 'Checklists & workflows', icon: CheckSquare },
-    ],
-  },
-  {
-    title: 'Utilities',
-    items: [
-      { id: 'tools', label: 'Money & Tools', hint: 'Invoices & calculators', icon: Calculator },
-      { id: 'research', label: 'Research Anything', hint: 'Web research & briefs', icon: Globe },
-      { id: 'files', label: 'Work With Files', hint: 'Upload & analyze docs', icon: FileText },
-      { id: 'copilot', label: 'Screen Copilot', hint: 'Shared screen guidance', icon: Monitor },
-    ],
-  },
+const CORE_TOOLS: ToolEntry[] = [
+  { id: 'trading', label: 'Market Workspace', hint: 'Live charts, AI analyst, backtest & risk', icon: BarChart3 },
+  { id: 'research', label: 'Market Research', hint: 'Web research & macro briefs', icon: Globe },
+  { id: 'files', label: 'Work With Files', hint: 'CSVs, PDFs & earnings docs', icon: FileText },
 ];
 
-const ALL_TOOL_ITEMS: ToolEntry[] = TOOL_GROUPS.flatMap((g) => g.items);
+const SECONDARY_TOOLS: ToolEntry[] = [
+  { id: 'hub', label: 'Notes, Email & Ops', hint: 'Smart notes & proposals', icon: Briefcase },
+  { id: 'workflows', label: 'Get Things Done', hint: 'Checklists & workflows', icon: CheckSquare },
+  { id: 'tools', label: 'Money & Tools', hint: 'Invoices & calculators', icon: Calculator },
+  { id: 'make', label: 'Make Something', hint: 'Plans, concepts & copy', icon: Hammer },
+  { id: 'images', label: 'Media Studio', hint: 'Images & motion reels', icon: Image },
+  { id: 'copilot', label: 'Screen Copilot', hint: 'Shared screen guidance', icon: Monitor },
+];
+
+const ALL_TOOL_ITEMS: ToolEntry[] = [...CORE_TOOLS, ...SECONDARY_TOOLS];
 
 function WorkspaceShell() {
   const {
@@ -126,6 +114,7 @@ function WorkspaceShell() {
   const [leftOpen, setLeftOpen] = useState(true);
   const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [showMoreTools, setShowMoreTools] = useState(false);
   const [chatSearch, setChatSearch] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
@@ -234,6 +223,39 @@ function WorkspaceShell() {
           <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>New chat</span>
         </button>
+
+        {/* Primary Trading Shortcuts */}
+        <div className="space-y-0.5 pt-0.5">
+          <button
+            type="button"
+            onClick={() => selectView('trading')}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
+              activeView === 'trading'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <BarChart3
+              className={`w-4 h-4 shrink-0 ${
+                activeView === 'trading' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Markets</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectView('research')}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
+              activeView === 'research'
+                ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Globe className="w-4 h-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span>Research</span>
+          </button>
+        </div>
 
         {/* Filter Chats (shown only when there are 4+ chats to stay ultra clean) */}
         {conversations.length >= 4 && (
@@ -378,13 +400,25 @@ function WorkspaceShell() {
                 : 'Saved locally'}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => selectView('legal')}
-            className="shrink-0 px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
-          >
-            Legal
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setUpdatesOpen(true);
+                setMobileLeftOpen(false);
+              }}
+              className="px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            >
+              Updates
+            </button>
+            <button
+              type="button"
+              onClick={() => selectView('legal')}
+              className="px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            >
+              Legal
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -423,42 +457,88 @@ function WorkspaceShell() {
         )}
 
         <nav aria-label="Workspace tools" className="space-y-5">
-          {TOOL_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-1">
-              <p className="px-2 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                {group.title}
-              </p>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => selectView(item.id, true)}
-                    className={`w-full flex items-start gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
-                      active
-                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+          <div className="space-y-1">
+            <p className="px-2 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+              Trading Core
+            </p>
+            {CORE_TOOLS.map((item) => {
+              const Icon = item.icon;
+              const active = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectView(item.id, true)}
+                  className={`w-full flex items-start gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                    active
+                      ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
                     }`}
-                  >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 mt-0.5 ${
-                        active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-[13px] font-medium leading-tight">{item.label}</span>
-                      <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
-                        {item.hint}
-                      </span>
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[13px] font-medium leading-tight">{item.label}</span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      {item.hint}
                     </span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1">
+            <button
+              type="button"
+              aria-expanded={showMoreTools || SECONDARY_TOOLS.some((t) => t.id === activeView)}
+              onClick={() => setShowMoreTools((prev) => !prev)}
+              className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            >
+              <span>More workspace tools</span>
+              <span className="font-mono text-[10px]">
+                {showMoreTools || SECONDARY_TOOLS.some((t) => t.id === activeView) ? '−' : `+${SECONDARY_TOOLS.length}`}
+              </span>
+            </button>
+
+            {(showMoreTools || SECONDARY_TOOLS.some((t) => t.id === activeView)) && (
+              <div className="space-y-0.5 pt-1">
+                {SECONDARY_TOOLS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeView === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectView(item.id, true)}
+                      className={`w-full flex items-start gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-[13px] font-medium leading-tight">{item.label}</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                          {item.hint}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </nav>
       </div>
 
@@ -580,6 +660,15 @@ function WorkspaceShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {activeView !== 'trading' && (
+              <button
+                type="button"
+                onClick={() => selectView('trading')}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 whitespace-nowrap transition-colors"
+              >
+                Markets
+              </button>
+            )}
             {!user && (
               <button
                 type="button"

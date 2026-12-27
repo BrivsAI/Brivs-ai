@@ -54,16 +54,16 @@ export interface PlanDefinition {
 
 export const FREE_TRIAL_PLAN: PlanDefinition = {
   tier: 'Free',
-  audience: 'Preview workspace',
+  audience: 'Try live charts & AI chat',
   priceUsd: PLAN_CONFIG.Free.priceUsd,
   priceLabel: '$0',
   cadence: 'free trial',
   monthlyMessages: PLAN_CONFIG.Free.monthlyMessages,
   monthlyAnalyses: PLAN_CONFIG.Free.monthlyAnalyses,
   highlights: [
-    'Live chart terminal with fullscreen mode',
+    'Live global chart terminal (Simple mode: Chart, Scanner & Journal)',
     `${PLAN_CONFIG.Free.monthlyAnalyses} grounded AI chart reads/mo`,
-    'Scanner, Backtest Lab & Paper Journal',
+    `${PLAN_CONFIG.Free.monthlyMessages} everyday AI chat messages/mo`,
     'Local auto-save & JSON backup export',
   ],
 };
@@ -78,15 +78,15 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyMessages: PLAN_CONFIG.Standard.monthlyMessages,
     monthlyAnalyses: PLAN_CONFIG.Standard.monthlyAnalyses,
     highlights: [
-      `${PLAN_CONFIG.Standard.monthlyAnalyses} grounded chart reads/mo (server indicators)`,
-      `${PLAN_CONFIG.Standard.monthlyMessages} messages/mo across chat & files`,
-      'Screen Copilot & Media Studio (images + video)',
-      'Cloud sync across devices + full backups',
+      `${PLAN_CONFIG.Standard.monthlyAnalyses} grounded AI chart reads/mo (live indicators)`,
+      `${PLAN_CONFIG.Standard.monthlyMessages} messages/mo across chat & file analysis`,
+      'Cloud sync across phone & desktop + full backups',
+      'Market Research, Media Studio & Screen Copilot included',
     ],
   },
   {
     tier: 'Pro',
-    audience: 'Daily multi-timeframe',
+    audience: 'Multi-timeframe traders',
     priceUsd: PLAN_CONFIG.Pro.priceUsd,
     priceLabel: `$${PLAN_CONFIG.Pro.priceUsd}`,
     cadence: 'per month',
@@ -94,10 +94,10 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyAnalyses: PLAN_CONFIG.Pro.monthlyAnalyses,
     featured: true,
     highlights: [
-      'Everything in Standard',
+      'Everything in Standard + all 9 Pro trading desks unlocked by default',
       `${PLAN_CONFIG.Pro.monthlyAnalyses} chart reads/mo with deeper reasoning`,
-      'Options Payoff & Monte Carlo Risk Labs',
-      'Web Research Briefs & multi-file Q&A',
+      'Backtest Lab, Options Payoff, Monte Carlo & Playbook',
+      'Multi-file earnings analysis & sourced web research briefs',
     ],
   },
   {
@@ -109,10 +109,10 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyMessages: PLAN_CONFIG.Ultimate.monthlyMessages,
     monthlyAnalyses: PLAN_CONFIG.Ultimate.monthlyAnalyses,
     highlights: [
-      'Everything in Pro',
-      `${PLAN_CONFIG.Ultimate.monthlyAnalyses} chart reads/mo · priority routing`,
-      'Strongest reasoning tier for deep setups',
-      'Full exports, Screen Copilot & live alerts',
+      'Everything in Pro + priority model routing',
+      `${PLAN_CONFIG.Ultimate.monthlyAnalyses.toLocaleString()} chart reads/mo · ${PLAN_CONFIG.Ultimate.monthlyMessages.toLocaleString()} messages/mo`,
+      'Strongest reasoning tier for complex setups & reviews',
+      'Full CSV/JSON exports, Screen Copilot & live alerts',
     ],
   },
 ];

@@ -9,7 +9,6 @@ import {
   FileText,
   Globe,
   Hammer,
-  Home,
   Image,
   MessageSquare,
   Monitor,
@@ -38,18 +37,17 @@ const WORKSPACE_ENTRIES: Array<{
   subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { view: 'home', label: 'Home Launchpad', subtitle: 'Workspace overview and quick launch', icon: Home },
-  { view: 'chat', label: 'Ask Anything', subtitle: 'AI chat, vision attachments, and inline images', icon: MessageSquare },
-  { view: 'make', label: 'Make Something', subtitle: 'Turn rough ideas into brand & project plans', icon: Hammer },
-  { view: 'tools', label: 'Money & Tools', subtitle: 'Invoice builder, profit calculator, MRR sim & sales scripts', icon: Calculator },
-  { view: 'hub', label: 'Notes, Email & Ops', subtitle: 'Notes + AI specialists, Email Studio, Clients & Daily Brief', icon: Briefcase },
-  { view: 'images', label: 'Image Studio', subtitle: 'Downloadable PNG/SVG graphics & diffusion art', icon: Image },
-  { view: 'workflows', label: 'Get Things Done', subtitle: 'Step-by-step checklists and execution guides', icon: CheckSquare },
-  { view: 'trading', label: 'Market Workspace', subtitle: 'Interactive charting terminal, AI analyst, backtest lab & journal', icon: BarChart3 },
-  { view: 'research', label: 'Research Anything', subtitle: 'Live web research with sourced summaries', icon: Globe },
-  { view: 'files', label: 'Work With Files', subtitle: 'Upload documents, PDFs, or screenshots', icon: FileText },
-  { view: 'copilot', label: 'Screen Copilot', subtitle: 'Live screen vision, screenshot upload & Ctrl+V paste', icon: Monitor },
+  { view: 'chat', label: 'Main Chat', subtitle: 'AI chat, market questions, files & live pulse', icon: MessageSquare },
+  { view: 'trading', label: 'Market Workspace', subtitle: 'Live global charts, AI analyst, backtest, options & risk', icon: BarChart3 },
+  { view: 'research', label: 'Market Research', subtitle: 'Web research & macro briefs', icon: Globe },
+  { view: 'files', label: 'Work With Files', subtitle: 'CSVs, PDFs, earnings docs & screenshots', icon: FileText },
   { view: 'plans', label: 'Plans & Usage', subtitle: 'Manage plan, credits, and access codes', icon: CreditCard },
+  { view: 'hub', label: 'Notes, Email & Ops', subtitle: 'Smart notes, email studio & clients', icon: Briefcase },
+  { view: 'workflows', label: 'Get Things Done', subtitle: 'Step-by-step checklists and execution guides', icon: CheckSquare },
+  { view: 'tools', label: 'Money & Tools', subtitle: 'Invoice builder, profit calculator & MRR sim', icon: Calculator },
+  { view: 'make', label: 'Make Something', subtitle: 'Turn rough ideas into brand & project plans', icon: Hammer },
+  { view: 'images', label: 'Media Studio', subtitle: 'Images, graphics & motion reels', icon: Image },
+  { view: 'copilot', label: 'Screen Copilot', subtitle: 'Shared screen guidance & screenshot Q&A', icon: Monitor },
 ];
 
 export function CommandPalette({
@@ -68,7 +66,6 @@ export function CommandPalette({
     conversations,
     setActiveConversationId,
     workflows,
-    launchImageWithPrompt,
   } = useWorkspace();
 
   const [query, setQuery] = useState('');
@@ -97,12 +94,12 @@ export function CommandPalette({
         },
       },
       {
-        id: 'act-image',
-        label: 'Create New Visual',
-        subtitle: 'Open Image Studio to design graphics or artwork',
+        id: 'act-markets',
+        label: 'Open Market Workspace',
+        subtitle: 'Jump straight to live charts, scanner & backtest lab',
         group: 'Quick Actions',
-        icon: Image,
-        run: () => launchImageWithPrompt(''),
+        icon: BarChart3,
+        run: () => setActiveView('trading'),
       },
       {
         id: 'act-personalize',
@@ -159,7 +156,6 @@ export function CommandPalette({
     );
   }, [
     conversations,
-    launchImageWithPrompt,
     query,
     setActiveConversationId,
     setActiveView,

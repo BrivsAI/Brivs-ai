@@ -8,22 +8,26 @@ interface UpdatesFeedbackModalProps {
   onClose: () => void;
 }
 
-const RECENT_UPDATES: Array<{ area: string; note: string }> = [
+const RECENT_UPDATES: Array<{ date: string; area: string; note: string }> = [
   {
-    area: 'Lower Venmo-Only Plans ($5 / $15 / $35)',
-    note: 'Simple @Brivs44 Venmo checkout — Standard $5/mo, Pro $15/mo, and Ultimate $35/mo — with Instant 24h Access Pass and direct creator alerts.',
+    date: 'Dec 26, 2026',
+    area: 'Trading-first navigation & cleaner startup',
+    note: 'Direct Markets and Research shortcuts from the main chat screen, sharper market prompts, and secondary workspace tools tucked cleanly under More tools.',
   },
   {
-    area: 'Upgraded Free-Tier Adaptive AI Routing',
-    note: 'Prioritized Gemma 4 31B free fallback with adaptive reasoning depth tuned to your task and plan tier.',
+    date: 'Dec 26, 2026',
+    area: 'Custom domain & Google Sign-In hardening',
+    note: 'Updated security headers, popup handling, service worker exclusions, cache controls, and clear sign-in error guidance across desktop and mobile.',
   },
   {
-    area: 'Voice Input, Prompt Polish & Focus Bar',
-    note: 'Speak prompts hands-free, polish rough prompts in 1 click, filter chats, and use the header Focus Timer & Quick Note Capture anywhere.',
+    date: 'Dec 25, 2026',
+    area: 'Automatic plan & Admin sync',
+    note: 'Admin and paid Standard, Pro, and Ultimate memberships sync directly with the server and open straight into all 9 Pro trading desks.',
   },
   {
-    area: 'Smarter Chat, Trading & Screen Copilot',
-    note: 'Live Yahoo Finance charts, Options Greeks payoff lab, Promo Video Ad Studio, 4 AI note specialists, and Screen Copilot Q&A.',
+    date: 'Dec 24, 2026',
+    area: 'Live global charts with Simple & Pro modes',
+    note: 'Auto-refreshing stocks, ETFs, crypto, forex, indices, and futures with Forex pip precision, a calm 3-tab Simple view, and full Backtest, Options, Monte Carlo, and Playbook desks.',
   },
 ];
 
@@ -82,17 +86,19 @@ export function UpdatesFeedbackModal({ open, onClose }: UpdatesFeedbackModalProp
         </div>
 
         <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Latest Improvements
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Recent releases
             </h3>
-            <ul className="space-y-2">
+            <ul className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-b border-slate-200/80 dark:border-slate-800/80">
               {RECENT_UPDATES.map((item) => (
-                <li
-                  key={item.area}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-xs space-y-0.5"
-                >
-                  <p className="font-semibold text-slate-900 dark:text-slate-100">{item.area}</p>
+                <li key={item.area} className="py-3 text-xs space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">{item.area}</p>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {item.date}
+                    </span>
+                  </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{item.note}</p>
                 </li>
               ))}
