@@ -33,7 +33,7 @@ test('shared plan config enforces tool gating and upgrade progression', () => {
   assert.equal(isToolAllowed('Pro', 'options'), true);
   assert.equal(nextUpgradeTier('Free'), 'Standard');
   assert.equal(nextUpgradeTier('Standard'), 'Pro');
-  assert.equal(PLAN_CONFIG.Standard.priceUsd, 5);
+  assert.equal(PLAN_CONFIG.Standard.priceUsd, 10);
 });
 
 test('computeServerChartSummary computes indicators and flags thin datasets', () => {

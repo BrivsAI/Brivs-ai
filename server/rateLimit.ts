@@ -1,6 +1,6 @@
 import { PLAN_CONFIG } from '../shared/plans.ts';
 
-export type EffectiveTier = 'Guest' | 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate' | 'Admin';
+export type EffectiveTier = 'Guest' | 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate' | 'Team' | 'Admin';
 export type UsageKind = 'message' | 'analysis';
 
 export interface TierLimits {
@@ -40,6 +40,11 @@ export const TIER_LIMITS: Record<EffectiveTier, TierLimits> = {
     monthlyMessages: PLAN_CONFIG.Ultimate.monthlyMessages,
     monthlyAnalyses: PLAN_CONFIG.Ultimate.monthlyAnalyses,
   },
+  Team: {
+    maxPerMinute: PLAN_CONFIG.Team.maxPerMinute,
+    monthlyMessages: PLAN_CONFIG.Team.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Team.monthlyAnalyses,
+  },
   Admin: {
     maxPerMinute: PLAN_CONFIG.Admin.maxPerMinute,
     monthlyMessages: PLAN_CONFIG.Admin.monthlyMessages,
@@ -78,7 +83,8 @@ export function resolveEffectiveTier(params: {
   const isPaidStripePlan =
     normalizedStripePlan === 'Standard' ||
     normalizedStripePlan === 'Pro' ||
-    normalizedStripePlan === 'Ultimate';
+    normalizedStripePlan === 'Ultimate' ||
+    normalizedStripePlan === 'Team';
   if (
     (params.stripeStatus === 'active' || params.stripeStatus === 'trialing') &&
     isPaidStripePlan
@@ -88,7 +94,10 @@ export function resolveEffectiveTier(params: {
 
   const normalizedPlan = params.plan === 'Starter' ? 'Standard' : params.plan;
   const isPaidPlan =
-    normalizedPlan === 'Standard' || normalizedPlan === 'Pro' || normalizedPlan === 'Ultimate';
+    normalizedPlan === 'Standard' ||
+    normalizedPlan === 'Pro' ||
+    normalizedPlan === 'Ultimate' ||
+    normalizedPlan === 'Team';
 
   if (params.subscriptionStatus === 'active' && isPaidPlan) {
     return normalizedPlan as EffectiveTier;

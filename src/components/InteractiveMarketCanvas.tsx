@@ -457,6 +457,7 @@ export function InteractiveMarketCanvas({
     if (settings.showEma2) drawOverlayLine(series.ema2, ema2Color, 1.3);
 
     // User drawings (Horizontal Levels & Trendlines)
+    const placedHlineBadges: Array<{ x1: number; x2: number; y: number }> = [];
     for (const d of drawings) {
       if (d.type === 'hline') {
         if (d.price < minP || d.price > maxP) continue;
@@ -475,13 +476,24 @@ export function InteractiveMarketCanvas({
         if (d.label) {
           ctx.font = '600 10px "DM Sans", sans-serif';
           const tw = ctx.measureText(d.label).width;
+          const badgeW = tw + 10;
           const badgeY = Math.max(layout.priceTop + 2, Math.min(layout.priceTop + layout.priceH - 17, y - 16));
+          let badgeX = layout.leftX + 8;
+          for (const prev of placedHlineBadges) {
+            if (Math.abs(prev.y - badgeY) < 16 && badgeX < prev.x2 + 4 && badgeX + badgeW > prev.x1 - 4) {
+              badgeX = prev.x2 + 6;
+            }
+          }
+          if (badgeX + badgeW > layout.leftX + layout.plotW - 4) {
+            badgeX = Math.max(layout.leftX + 8, layout.leftX + layout.plotW - badgeW - 6);
+          }
+          placedHlineBadges.push({ x1: badgeX, x2: badgeX + badgeW, y: badgeY });
           ctx.fillStyle = lineColor;
-          ctx.fillRect(layout.leftX + 8, badgeY, tw + 10, 15);
+          ctx.fillRect(badgeX, badgeY, badgeW, 15);
           ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(d.label, layout.leftX + 13, badgeY + 7.5);
+          ctx.fillText(d.label, badgeX + 5, badgeY + 7.5);
         }
         ctx.restore();
       } else if (d.type === 'trendline') {

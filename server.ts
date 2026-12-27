@@ -95,6 +95,12 @@ import {
   type StripeWebhookEvent,
 } from './server/stripeBilling.ts';
 import {
+  OWNER_ADMIN_EMAIL,
+  parseEnvTeamAdmins,
+  SecurityLogStore,
+  type LoginAttemptOutcome,
+} from './server/securityLog.ts';
+import {
   AnalysisTrackRecord,
   resolveTrackRecordAccess,
   type TrackOutcome,
@@ -178,17 +184,25 @@ async function resolveStripeSubForUser(verifiedUser: VerifiedFirebaseUser) {
   return sub;
 }
 
+const securityLog = new SecurityLogStore(OWNER_ADMIN_EMAIL, parseEnvTeamAdmins());
+
+function isAuthorizedAdminEmail(email?: string | null): boolean {
+  return securityLog.isAuthorizedAdmin(email);
+}
+
 async function resolveVerifiedUserTier(verifiedUser: VerifiedFirebaseUser): Promise<{
   tier: EffectiveTier;
   messagesUsed: number;
   analysesUsed: number;
+  renewalDate?: string | null;
 }> {
-  if (verifiedUser.emailVerified && verifiedUser.email.toLowerCase() === ADMIN_EMAIL) {
+  if (verifiedUser.emailVerified && isAuthorizedAdminEmail(verifiedUser.email)) {
     const ent = await fetchUserEntitlement(verifiedUser);
     return {
       tier: 'Admin',
       messagesUsed: ent?.messagesUsed ?? 0,
       analysesUsed: ent?.analysesUsed ?? 0,
+      renewalDate: null,
     };
   }
   const [entitlement, stripeSub] = await Promise.all([
@@ -210,6 +224,7 @@ async function resolveVerifiedUserTier(verifiedUser: VerifiedFirebaseUser): Prom
     tier,
     messagesUsed: entitlement?.messagesUsed ?? 0,
     analysesUsed: entitlement?.analysesUsed ?? 0,
+    renewalDate: stripeSub?.currentPeriodEnd ?? null,
   };
 }
 
@@ -721,11 +736,13 @@ async function startServer() {
     }
   });
 
-  // Current user plan, limits, and remaining monthly quota
+  // Current user plan, limits, renewal date, and remaining monthly quota
   app.get('/api/billing/me', async (req: Request, res: Response) => {
     let tier: EffectiveTier = 'Guest';
     let messagesUsed = 0;
     let analysesUsed = 0;
+    let renewalDate: string | null = null;
+    let isOwnerAdmin = false;
     if (req.headers.authorization) {
       try {
         const verified = await verifyFirebaseBearerToken(req.headers.authorization);
@@ -734,6 +751,8 @@ async function startServer() {
           tier = resolved.tier;
           messagesUsed = resolved.messagesUsed;
           analysesUsed = resolved.analysesUsed;
+          renewalDate = resolved.renewalDate ?? null;
+          isOwnerAdmin = verified.emailVerified && securityLog.isOwnerAdmin(verified.email);
         }
       } catch {
         tier = 'Guest';
@@ -744,6 +763,9 @@ async function startServer() {
     res.json({
       tier: planKey,
       isAdmin: planKey === 'Admin',
+      isOwnerAdmin,
+      billingCycle: cfg.billingCycle ?? 'monthly',
+      renewalDate,
       messagesUsed,
       monthlyMessages: cfg.monthlyMessages,
       analysesUsed,
@@ -754,6 +776,57 @@ async function startServer() {
       upgradeTier: nextUpgradeTier(planKey),
       upgradeCopy: cfg.upgradeCopy,
     });
+  });
+
+  // Security: record sign-in attempts (rate-limited per IP, sanitized)
+  app.post('/api/security/login-attempt', async (req: Request, res: Response) => {
+    const ipKey = `sec:${req.ip || 'unknown'}`;
+    const check = publicIpLimiter.check(ipKey, 30, 60_000);
+    if (!check.allowed) {
+      securityLog.recordAttempt({
+        email: typeof req.body?.email === 'string' ? req.body.email : 'rate-limited',
+        method: 'google',
+        outcome: 'blocked',
+        reason: 'Too many login-attempt events from IP',
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+      });
+      res.status(429).json({ ok: false, error: 'Too many security events.' });
+      return;
+    }
+    const rawOutcome = String(req.body?.outcome || '').trim();
+    const allowedOutcomes = new Set<LoginAttemptOutcome>([
+      'success',
+      'failed',
+      'blocked',
+      'cancelled',
+      'unauthorized_admin',
+    ]);
+    if (!allowedOutcomes.has(rawOutcome as LoginAttemptOutcome)) {
+      res.status(400).json({ ok: false, error: 'Invalid outcome.' });
+      return;
+    }
+    const rawMethod = String(req.body?.method || 'google');
+    const method: 'google' | 'admin_gate' | 'session' =
+      rawMethod === 'admin_gate' || rawMethod === 'session' ? rawMethod : 'google';
+    let email = typeof req.body?.email === 'string' ? req.body.email : '';
+    if (req.headers.authorization) {
+      try {
+        const verified = await verifyFirebaseBearerToken(req.headers.authorization);
+        if (verified?.email) email = verified.email;
+      } catch {
+        // Keep sanitized submitted email for failed session attempts
+      }
+    }
+    const record = securityLog.recordAttempt({
+      email,
+      method,
+      outcome: rawOutcome as LoginAttemptOutcome,
+      reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+    res.json({ ok: true, id: record.id });
   });
 
   // Email preferences & Resend lifecycle endpoints (safe no-op when RESEND_API_KEY is unset)
@@ -881,8 +954,16 @@ async function startServer() {
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
-      if (!verifiedUser.email || verifiedUser.email.toLowerCase() !== ADMIN_EMAIL) {
-        res.status(403).json({ error: 'Creator admin access required.' });
+      if (!verifiedUser.email || !isAuthorizedAdminEmail(verifiedUser.email)) {
+        securityLog.recordAttempt({
+          email: verifiedUser.email,
+          method: 'admin_gate',
+          outcome: 'unauthorized_admin',
+          reason: 'Requested /api/admin/analytics without team admin access',
+          ip: req.ip,
+          userAgent: req.get('user-agent'),
+        });
+        res.status(403).json({ error: 'Authorized team admin access required.' });
         return;
       }
       const config = getProviderConfig();
@@ -929,11 +1010,82 @@ async function startServer() {
     }
   });
 
+  // Protected Team Admin: login attempts log + team admin allowlist
+  app.get('/api/admin/security', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified || !isAuthorizedAdminEmail(verifiedUser.email)) {
+        res.status(403).json({ error: 'Authorized team admin access required.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        isOwnerAdmin: securityLog.isOwnerAdmin(verifiedUser.email),
+        summary: securityLog.getSummary(),
+        attempts: securityLog.listAttempts(120),
+        teamAdmins: securityLog.listTeamAdmins(),
+      });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.post('/api/admin/security/clear-non-success', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified || !securityLog.isOwnerAdmin(verifiedUser.email)) {
+        res.status(403).json({ error: 'Owner admin access required.' });
+        return;
+      }
+      const cleared = securityLog.clearNonSuccess();
+      res.json({ ok: true, cleared, summary: securityLog.getSummary(), attempts: securityLog.listAttempts(120) });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.post('/api/admin/team-admins', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified || !securityLog.isOwnerAdmin(verifiedUser.email)) {
+        res.status(403).json({ error: 'Only the Owner Admin can add team admins.' });
+        return;
+      }
+      const result = securityLog.addTeamAdmin(String(req.body?.email || ''), verifiedUser.email);
+      if (!result.ok) {
+        res.status(400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, entry: result.entry, teamAdmins: securityLog.listTeamAdmins() });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
+  app.delete('/api/admin/team-admins', async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!verifiedUser || !verifiedUser.emailVerified || !securityLog.isOwnerAdmin(verifiedUser.email)) {
+        res.status(403).json({ error: 'Only the Owner Admin can remove team admins.' });
+        return;
+      }
+      const targetEmail = String(req.body?.email || req.query.email || '');
+      const result = securityLog.removeTeamAdmin(targetEmail);
+      if (!result.ok) {
+        res.status(400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, teamAdmins: securityLog.listTeamAdmins() });
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+  });
+
   app.get('/api/admin/reconcile', async (req: Request, res: Response) => {
     try {
       const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-      if (!verifiedUser || !verifiedUser.emailVerified || verifiedUser.email?.toLowerCase() !== ADMIN_EMAIL) {
-        res.status(403).json({ error: 'Creator admin access required.' });
+      if (!verifiedUser || !verifiedUser.emailVerified || !isAuthorizedAdminEmail(verifiedUser.email)) {
+        res.status(403).json({ error: 'Authorized team admin access required.' });
         return;
       }
       const status = getStripeConfigStatus();
@@ -3661,6 +3813,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
               sma50: summary.sma50,
               volumeRatio: summary.volumeRatio,
               trendContext: summary.trendContext,
+              sparkline: chart.candles.slice(-18).map((c) => Number(c.close.toFixed(4))),
               ok: true,
             };
           } catch (err) {
@@ -3674,6 +3827,7 @@ Give a clear, specific, actionable answer based directly on what is visible on s
               sma50: null,
               volumeRatio: null,
               trendContext: err instanceof Error ? err.message : 'Unavailable',
+              sparkline: [],
               ok: false,
             };
           }

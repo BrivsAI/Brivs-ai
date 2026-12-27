@@ -19,6 +19,7 @@ import { auth, db, formatFirebaseAuthError, handleFirestoreError, OperationType,
 import { authFetch } from '../utils/apiClient';
 import {
   ADMIN_EMAIL,
+  computeDefaultRenewalIso,
   generateAccessCode,
   hashAccessCode,
   maskAccessCode,
@@ -106,12 +107,13 @@ export interface AdminMemberItem {
   email: string;
   plan: PlanTier;
   subscriptionStatus: SubscriptionStatus;
+  renewsAt?: string | null;
   messagesUsed: number;
   analysesUsed: number;
 }
 
 interface LocalStorageSnapshot {
-  theme: 'light' | 'dark';
+  theme: 'light' | 'dark' | 'oled';
   messagesUsed: number;
   analysesUsed: number;
   conversations: ConversationThread[];
@@ -198,7 +200,7 @@ function loadCachedSnapshot(key: string): LocalStorageSnapshot | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LocalStorageSnapshot>;
     return {
-      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      theme: parsed.theme === 'oled' ? 'oled' : parsed.theme === 'dark' ? 'dark' : 'light',
       messagesUsed: typeof parsed.messagesUsed === 'number' ? parsed.messagesUsed : 0,
       analysesUsed: typeof parsed.analysesUsed === 'number' ? parsed.analysesUsed : 0,
       conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
@@ -258,19 +260,28 @@ interface WorkspaceContextValue {
 
   user: User | null;
   isAdmin: boolean;
+  isOwnerAdmin: boolean;
   authReady: boolean;
   isSyncing: boolean;
   authError: string | null;
   clearAuthError: () => void;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
+  recordSecurityAttempt: (params: {
+    outcome: 'success' | 'failed' | 'blocked' | 'cancelled' | 'unauthorized_admin';
+    method?: 'google' | 'admin_gate' | 'session';
+    email?: string;
+    reason?: string;
+  }) => void;
 
-  theme: 'light' | 'dark';
+  theme: 'light' | 'dark' | 'oled';
   toggleTheme: () => void;
 
   plan: PlanTier;
   serverTier: PlanKey;
   subscriptionStatus: SubscriptionStatus;
+  renewalDate: string | null;
+  billingCycle: 'monthly' | 'annual';
   messagesUsed: number;
   analysesUsed: number;
   incrementUsage: (kind: 'message' | 'analysis') => Promise<void>;
@@ -294,7 +305,8 @@ interface WorkspaceContextValue {
   adminSetUserPlan: (
     userId: string,
     targetPlan: PlanTier,
-    status: SubscriptionStatus
+    status: SubscriptionStatus,
+    renewsAt?: string | null
   ) => Promise<void>;
   adminGenerateAccessCodes: (
     plan: PaidPlanTier,
@@ -352,7 +364,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const viewParam = params.get('view') as WorkspaceView | null;
       if (
         viewParam &&
-        ['home', 'chat', 'make', 'images', 'hub', 'workflows', 'trading', 'research', 'files', 'copilot', 'plans', 'admin'].includes(viewParam)
+        ['home', 'chat', 'make', 'images', 'hub', 'workflows', 'trading', 'research', 'files', 'copilot', 'plans', 'admin', 'tools', 'legal', 'whatsnew'].includes(viewParam)
       ) {
         return viewParam;
       }
@@ -381,9 +393,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [isSyncing, setIsSyncing] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(initialLocal.theme);
+  const [theme, setTheme] = useState<'light' | 'dark' | 'oled'>(initialLocal.theme);
   const [plan, setPlanState] = useState<PlanTier>('Free');
   const [serverTier, setServerTier] = useState<PlanKey>('Guest');
+  const [serverIsAdmin, setServerIsAdmin] = useState<boolean>(false);
+  const [isOwnerAdminFlag, setIsOwnerAdminFlag] = useState<boolean>(false);
+  const [renewalDate, setRenewalDate] = useState<string | null>(null);
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus>('trial');
   const [hasClaimedProvisionalPass, setHasClaimedProvisionalPass] = useState<boolean>(false);
   const [hasProvisionalPassActive, setHasProvisionalPassActive] = useState<boolean>(false);
@@ -395,28 +411,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [adminUsers, setAdminUsers] = useState<AdminMemberItem[]>([]);
 
   const [conversations, setConversations] = useState<ConversationThread[]>(initialLocal.conversations);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(
-    initialLocal.conversations[0]?.id ?? null
-  );
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowItem[]>(initialLocal.workflows);
   const [trades, setTrades] = useState<PaperTradeRecord[]>(initialLocal.trades);
   const [projects, setProjects] = useState<SavedArtifactItem[]>(initialLocal.projects);
   const [analysisCalls, setAnalysisCalls] = useState<TrackCallRecord[]>(() => loadLocalTrackCalls());
 
-  const isAdmin = Boolean(
+  const isLocalOwnerAdmin = Boolean(
     user &&
       user.emailVerified &&
       user.email &&
       user.email.toLowerCase() === ADMIN_EMAIL
   );
+  const isAdmin = isLocalOwnerAdmin || serverIsAdmin;
+  const isOwnerAdmin = isLocalOwnerAdmin || isOwnerAdminFlag;
 
-  // Sync theme to document.documentElement
+  // Sync theme to document.documentElement (light / dark / OLED black)
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    if (theme === 'oled') {
+      root.classList.add('dark', 'oled');
+    } else if (theme === 'dark') {
       root.classList.add('dark');
+      root.classList.remove('oled');
     } else {
-      root.classList.remove('dark');
+      root.classList.remove('dark', 'oled');
     }
   }, [theme]);
 
@@ -511,6 +530,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             email: String(data.email || ''),
             plan: normalizePlanTier(typeof data.plan === 'string' ? data.plan : 'Free'),
             subscriptionStatus: (data.subscriptionStatus as SubscriptionStatus) || 'trial',
+            renewsAt: typeof data.renewsAt === 'string' ? data.renewsAt : null,
             messagesUsed: Number(data.messagesUsed || 0),
             analysesUsed: Number(data.analysesUsed || 0),
           };
@@ -569,7 +589,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       } else {
         profileData = userSnap.data() as Record<string, unknown>;
         setHasClaimedProvisionalPass(Boolean(profileData.pendingRequestId));
-        if (profileData.theme === 'dark' || profileData.theme === 'light') {
+        if (profileData.theme === 'dark' || profileData.theme === 'light' || profileData.theme === 'oled') {
           setTheme(profileData.theme);
         }
         if (typeof profileData.messagesUsed === 'number') setMessagesUsed(profileData.messagesUsed);
@@ -628,6 +648,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         );
         const profSub = typeof profileData.subscriptionStatus === 'string' ? profileData.subscriptionStatus : 'trial';
         const isValidPaid = PLAN_CATALOG.some((p) => p.tier === normalizedProfPlan);
+
+        if (typeof profileData.renewsAt === 'string' && profileData.renewsAt.trim()) {
+          setRenewalDate(profileData.renewsAt);
+        } else if (profSub === 'active' && isValidPaid) {
+          setRenewalDate(computeDefaultRenewalIso(normalizedProfPlan));
+        } else {
+          setRenewalDate(null);
+        }
+        setBillingCycle(normalizedProfPlan === 'Team' ? 'annual' : 'monthly');
 
         if (isAdminAccount) {
           setPlanState('Ultimate');
@@ -704,7 +733,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           mergeById(userCache?.conversations ?? [], guestSnapshot.conversations)
         );
         setConversations(mergedConvs);
-        setActiveConversationId(mergedConvs[0]?.id ?? null);
+        setActiveConversationId((prev) =>
+          prev && mergedConvs.some((c) => c.id === prev) ? prev : null
+        );
 
         // Migrate any guest-only conversations to Firestore cleanly
         const existingIds = new Set(loadedConvs.map((c) => c.id));
@@ -967,12 +998,45 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
+  const recordSecurityAttempt = useCallback(
+    (params: {
+      outcome: 'success' | 'failed' | 'blocked' | 'cancelled' | 'unauthorized_admin';
+      method?: 'google' | 'admin_gate' | 'session';
+      email?: string;
+      reason?: string;
+    }) => {
+      void fetch('/api/security/login-attempt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outcome: params.outcome,
+          method: params.method || 'google',
+          email: params.email || user?.email || '',
+          reason: params.reason,
+        }),
+      }).catch(() => {});
+    },
+    [user?.email]
+  );
+
   const signIn = async () => {
     setAuthError(null);
     try {
-      await signInWithGoogle();
+      const cred = await signInWithGoogle();
+      recordSecurityAttempt({
+        outcome: 'success',
+        method: 'google',
+        email: cred?.user?.email || '',
+      });
     } catch (err) {
-      setAuthError(formatFirebaseAuthError(err));
+      const formatted = formatFirebaseAuthError(err);
+      setAuthError(formatted);
+      const isCancelled = /popup.*closed|cancelled/i.test(formatted);
+      recordSecurityAttempt({
+        outcome: isCancelled ? 'cancelled' : 'failed',
+        method: 'google',
+        reason: formatted.slice(0, 140),
+      });
     }
   };
 
@@ -983,11 +1047,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const data = (await res.json()) as {
         tier?: PlanKey;
         isAdmin?: boolean;
+        isOwnerAdmin?: boolean;
+        billingCycle?: 'monthly' | 'annual';
+        renewalDate?: string | null;
         messagesUsed?: number;
         analysesUsed?: number;
       };
       if (!data?.tier) return;
       setServerTier(data.tier);
+      setServerIsAdmin(Boolean(data.isAdmin));
+      setIsOwnerAdminFlag(Boolean(data.isOwnerAdmin));
+      if (data.billingCycle === 'annual' || data.billingCycle === 'monthly') {
+        setBillingCycle(data.billingCycle);
+      }
+      if (typeof data.renewalDate === 'string' && data.renewalDate.trim()) {
+        setRenewalDate(data.renewalDate);
+      }
       if (data.tier === 'Admin' || data.isAdmin) {
         setPlanState('Ultimate');
         setSubscriptionStatus('active');
@@ -995,11 +1070,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       } else if (
         data.tier === 'Standard' ||
         data.tier === 'Pro' ||
-        data.tier === 'Ultimate'
+        data.tier === 'Ultimate' ||
+        data.tier === 'Team'
       ) {
         setPlanState(data.tier);
         setSubscriptionStatus('active');
         setHasProvisionalPassActive(false);
+        if (data.tier === 'Team') setBillingCycle('annual');
       }
       if (typeof data.messagesUsed === 'number') {
         setMessagesUsed((prev) => Math.max(prev, data.messagesUsed!));
@@ -1019,6 +1096,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       void refreshServerEntitlement();
     } else {
       setServerTier('Guest');
+      setServerIsAdmin(false);
+      setIsOwnerAdminFlag(false);
     }
   }, [authReady, user, refreshServerEntitlement]);
 
@@ -1034,6 +1113,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const local = loadLocalSnapshot();
     setPlanState('Free');
     setServerTier('Guest');
+    setServerIsAdmin(false);
+    setIsOwnerAdminFlag(false);
+    setRenewalDate(null);
+    setBillingCycle('monthly');
     setSubscriptionStatus('trial');
     setHasClaimedProvisionalPass(false);
     setHasProvisionalPassActive(false);
@@ -1047,11 +1130,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setWorkflows(local.workflows);
     setTrades(local.trades);
     setProjects(local.projects);
-    setActiveConversationId(local.conversations[0]?.id ?? null);
+    setActiveConversationId(null);
   };
 
   const toggleTheme = () => {
-    const next = theme === 'light' ? 'dark' : 'light';
+    const next: 'light' | 'dark' | 'oled' =
+      theme === 'light' ? 'dark' : theme === 'dark' ? 'oled' : 'light';
     setTheme(next);
     if (user && user.emailVerified) {
       updateDoc(doc(db, 'users', user.uid), {
@@ -1237,6 +1321,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const adminApprovePayment = async (request: PaymentRequestItem) => {
     if (!isAdmin) return;
+    const renewsAt = computeDefaultRenewalIso(request.plan);
     const batch = writeBatch(db);
     batch.update(doc(db, 'paymentRequests', request.id), {
       status: 'approved',
@@ -1245,12 +1330,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     batch.update(doc(db, 'users', request.ownerId), {
       plan: request.plan,
       subscriptionStatus: 'active',
+      ...(renewsAt ? { renewsAt } : {}),
       updatedAt: serverTimestamp(),
     });
     try {
       await batch.commit();
       setAdminPaymentRequests((prev) =>
         prev.map((r) => (r.id === request.id ? { ...r, status: 'approved' } : r))
+      );
+      setAdminUsers((prev) =>
+        prev.map((m) =>
+          m.uid === request.ownerId
+            ? { ...m, plan: request.plan, subscriptionStatus: 'active', renewsAt }
+            : m
+        )
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${request.id}`);
@@ -1282,19 +1375,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const adminSetUserPlan = async (
     userId: string,
     targetPlan: PlanTier,
-    status: SubscriptionStatus
+    status: SubscriptionStatus,
+    explicitRenewsAt?: string | null
   ) => {
     if (!isAdmin) return;
+    const normPlan = normalizePlanTier(targetPlan);
+    const renewsAt =
+      explicitRenewsAt !== undefined
+        ? explicitRenewsAt
+        : status === 'active'
+        ? computeDefaultRenewalIso(normPlan)
+        : null;
     try {
       await updateDoc(doc(db, 'users', userId), {
-        plan: normalizePlanTier(targetPlan),
+        plan: normPlan,
         subscriptionStatus: status,
+        ...(renewsAt ? { renewsAt } : {}),
         updatedAt: serverTimestamp(),
       });
       setAdminUsers((prev) =>
         prev.map((m) =>
           m.uid === userId
-            ? { ...m, plan: normalizePlanTier(targetPlan), subscriptionStatus: status }
+            ? { ...m, plan: normPlan, subscriptionStatus: status, renewsAt }
             : m
         )
       );
@@ -1793,7 +1895,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const EXTRA_BACKUP_KEYS = [
+    'brivs_paper_account_v1',
+    'brivs_chart_replay_stats_v1',
+    'brivs_home_prefs_v1',
+    'brivs_analysis_snapshots_v1',
+    'brivs_trading_watchlist_v1',
+  ];
+
   const exportBackupJson = () => {
+    const localExtras: Record<string, string> = {};
+    try {
+      for (const k of EXTRA_BACKUP_KEYS) {
+        const val = localStorage.getItem(k);
+        if (val) localExtras[k] = val;
+      }
+    } catch {
+      // Ignore storage read error
+    }
     const payload = buildBackupPayload({
       theme,
       personalProfile,
@@ -1801,6 +1920,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       workflows,
       trades,
       projects,
+      localExtras,
     });
     return JSON.stringify(payload, null, 2);
   };
@@ -1819,10 +1939,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setTheme(parsed.payload.theme);
     updatePersonalProfile(parsed.payload.personalProfile);
     setConversations(mergedConvs);
-    setActiveConversationId(mergedConvs[0]?.id ?? null);
+    setActiveConversationId((prev) =>
+      prev && mergedConvs.some((c) => c.id === prev) ? prev : null
+    );
     setWorkflows(mergedWfs);
     setTrades(mergedTrades);
     setProjects(mergedProjects);
+
+    if (parsed.payload.localExtras) {
+      try {
+        for (const [k, v] of Object.entries(parsed.payload.localExtras)) {
+          if (EXTRA_BACKUP_KEYS.includes(k)) {
+            localStorage.setItem(k, v);
+          }
+        }
+      } catch {
+        // Ignore storage write error
+      }
+    }
 
     if (user && user.emailVerified) {
       setSaveStatus('saving');
@@ -1935,17 +2069,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         importBackupJson,
         user,
         isAdmin,
+        isOwnerAdmin,
         authReady,
         isSyncing,
         authError,
         clearAuthError,
         signIn,
         signOut,
+        recordSecurityAttempt,
         theme,
         toggleTheme,
         plan,
         serverTier,
         subscriptionStatus,
+        renewalDate,
+        billingCycle,
         messagesUsed,
         analysesUsed,
         incrementUsage,

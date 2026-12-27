@@ -145,7 +145,7 @@ export function TradingHudView() {
               Second-Screen Trading HUD Ready
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-              Leave this window on your second screen or next to TradingView. As soon as you click <strong>Analyze Frame Now</strong> (or turn on 15s Auto-Watch) in Screen Copilot, every live callout, entry, stop, target, and trap warning appears here instantly.
+              Leave this window on your second screen or next to TradingView. As soon as you click <strong>Analyze Frame Now</strong> (or turn on Auto-Watch) in Live Lens, every live callout, entry, stop, target, and trap warning appears here instantly.
             </p>
           </div>
         ) : (
@@ -248,7 +248,7 @@ export function TradingHudView() {
                   {snapshot.summary}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Tip: Switch Screen Copilot to <strong>Trading Chart &amp; Levels Vision</strong> mode to unlock the live Entry / Stop / Target verdict block here.
+                  Tip: Switch Live Lens to <strong>Trading Charts</strong> mode to unlock the live Entry / Stop / Target verdict block here.
                 </p>
               </section>
             )}

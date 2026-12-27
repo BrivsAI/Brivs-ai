@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, RefreshCw, Share2 } from 'lucide-react';
+import { Check, RefreshCw, Share2, ShieldAlert } from 'lucide-react';
 import { downloadAnalysisShareCard } from '../utils/shareAnalysisCard';
+import type { AnalysisDiffResult } from '../utils/analysisDiff';
 
 export interface StructuredChartPayload {
   symbol: string;
@@ -20,6 +21,8 @@ interface StructuredChartCardProps {
   cached?: boolean;
   fallbackReason?: string;
   latencyMs?: number;
+  diff?: AnalysisDiffResult;
+  onChallenge?: () => void;
   onRetry?: () => void;
   retryDisabled?: boolean;
 }
@@ -29,6 +32,8 @@ export function StructuredChartCard({
   cached,
   fallbackReason,
   latencyMs,
+  diff,
+  onChallenge,
   onRetry,
   retryDisabled,
 }: StructuredChartCardProps) {
@@ -89,31 +94,55 @@ export function StructuredChartCard({
           <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold uppercase tracking-wide ${biasTone}`}>
             {data.bias}
           </span>
-          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+          <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
             {data.confidence.level} conf
             {cached ? ' · cached' : ''}
             {!cached && latencyMs && latencyMs > 0 ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ''}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={handleShare}
-          title="Download shareable PNG image with brivsai.com, symbol, date, and disclaimer"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
-        >
-          {shared ? (
-            <>
-              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span className="text-emerald-700 dark:text-emerald-300">Saved</span>
-            </>
-          ) : (
-            <>
-              <Share2 className="w-3 h-3" aria-hidden="true" />
-              <span>Share</span>
-            </>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onChallenge && (
+            <button
+              type="button"
+              onClick={onChallenge}
+              title="Argue the opposite side of this setup"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
+            >
+              <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+              <span>Challenge</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={handleShare}
+            title="Download shareable PNG image with brivsai.com, symbol, date, and disclaimer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
+          >
+            {shared ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span className="text-emerald-700 dark:text-emerald-300">Saved</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3 h-3" aria-hidden="true" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {diff?.hasPrevious && diff.summaryLines.length > 0 && (
+        <div className="rounded-lg border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/25 px-2.5 py-1.5 space-y-0.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+            Since last analysis
+          </p>
+          <p className="text-[11px] text-slate-700 dark:text-slate-200 tabular-nums">
+            {diff.summaryLines.join(' · ')}
+          </p>
+        </div>
+      )}
 
       <p className="text-slate-800 dark:text-slate-200">{data.summary}</p>
 

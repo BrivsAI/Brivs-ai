@@ -40,6 +40,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PersonalizeModal } from './components/PersonalizeModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { UpdatesFeedbackModal } from './components/UpdatesFeedbackModal';
+import { WhatsNewView } from './components/WhatsNewView';
+import { FirstVisitTour, TOUR_STORAGE_KEY } from './components/FirstVisitTour';
 import { useWorkspace, WorkspaceProvider } from './context/WorkspaceContext';
 import type { WorkspaceView } from './utils/brivsHelpers';
 
@@ -74,6 +76,7 @@ interface ToolEntry {
 
 const CORE_TOOLS: ToolEntry[] = [
   { id: 'trading', label: 'Market Workspace', hint: 'Live charts, AI analyst, backtest & risk', icon: BarChart3 },
+  { id: 'copilot', label: 'Live Lens', hint: 'Live screen vision, HUD & frame diffs', icon: Monitor },
   { id: 'research', label: 'Market Research', hint: 'Web research & macro briefs', icon: Globe },
   { id: 'files', label: 'Work With Files', hint: 'CSVs, PDFs & earnings docs', icon: FileText },
 ];
@@ -84,7 +87,6 @@ const SECONDARY_TOOLS: ToolEntry[] = [
   { id: 'tools', label: 'Money & Tools', hint: 'Invoices & calculators', icon: Calculator },
   { id: 'make', label: 'Make Something', hint: 'Plans, concepts & copy', icon: Hammer },
   { id: 'images', label: 'Media Studio', hint: 'Images & motion reels', icon: Image },
-  { id: 'copilot', label: 'Screen Copilot', hint: 'Shared screen guidance', icon: Monitor },
 ];
 
 const ALL_TOOL_ITEMS: ToolEntry[] = [...CORE_TOOLS, ...SECONDARY_TOOLS];
@@ -121,6 +123,7 @@ function WorkspaceShell() {
   const [chatSearch, setChatSearch] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   const isChatView = activeView === 'home' || activeView === 'chat';
 
@@ -133,12 +136,26 @@ function WorkspaceShell() {
       const viewParam = params.get('view')?.toLowerCase();
       if (pathLower === '/privacy' || pathLower === '/terms') {
         setActiveView('legal');
+      } else if (pathLower === '/whats-new' || pathLower === '/changelog' || viewParam === 'changelog' || viewParam === 'whatsnew') {
+        setActiveView('whatsnew');
       } else if (startParam === 'spy' || viewParam === 'trading') {
         setActiveView('trading');
       } else if (viewParam === 'plans') {
         setActiveView('plans');
+      } else {
+        try {
+          if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
+            window.setTimeout(() => setTourOpen(true), 900);
+          }
+        } catch {
+          // Ignore storage error
+        }
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -150,7 +167,6 @@ function WorkspaceShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toolsOpen]);
 
   const currentTitle =
@@ -162,6 +178,8 @@ function WorkspaceShell() {
       ? 'Admin & Revenue'
       : activeView === 'legal'
       ? 'Privacy & Terms'
+      : activeView === 'whatsnew'
+      ? "What's New"
       : ALL_TOOL_ITEMS.find((n) => n.id === activeView)?.label ?? 'Chat';
 
   const selectView = (view: WorkspaceView, closeTools = false) => {
@@ -245,6 +263,23 @@ function WorkspaceShell() {
               aria-hidden="true"
             />
             <span>Markets</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectView('copilot')}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
+              activeView === 'copilot'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Monitor
+              className={`w-4 h-4 shrink-0 ${
+                activeView === 'copilot' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Live Lens</span>
           </button>
           <button
             type="button"
@@ -364,12 +399,18 @@ function WorkspaceShell() {
           onClick={toggleTheme}
           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
         >
-          {theme === 'dark' ? (
-            <Sun className="w-3.5 h-3.5" aria-hidden="true" />
-          ) : (
+          {theme === 'light' ? (
             <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <Sun className="w-3.5 h-3.5" aria-hidden="true" />
           )}
-          <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+          <span>
+            {theme === 'light'
+              ? 'Dark mode'
+              : theme === 'dark'
+              ? 'OLED black'
+              : 'Light mode'}
+          </span>
         </button>
 
         <PWAInstallButton />
@@ -403,7 +444,7 @@ function WorkspaceShell() {
                 : 'Saved locally'}
             </span>
           </button>
-          <div className="flex items-center gap-3 px-1">
+          <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 px-1">
             <button
               type="button"
               onClick={() => {
@@ -417,12 +458,31 @@ function WorkspaceShell() {
             <button
               type="button"
               onClick={() => {
-                setUpdatesOpen(true);
+                selectView('whatsnew');
+              }}
+              className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            >
+              What&apos;s New
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBackupOpen(true);
                 setMobileLeftOpen(false);
               }}
               className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
             >
-              Updates
+              Backup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTourOpen(true);
+                setMobileLeftOpen(false);
+              }}
+              className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            >
+              Tour
             </button>
             <button
               type="button"
@@ -579,6 +639,18 @@ function WorkspaceShell() {
         >
           <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Help &amp; Tool Guides</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setTourOpen(true);
+            setToolsOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        >
+          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Take Quick Tour</span>
         </button>
 
         <button
@@ -756,6 +828,7 @@ function WorkspaceShell() {
                 {activeView === 'plans' && <PlansWorkspace />}
                 {activeView === 'admin' && <AdminWorkspace />}
                 {activeView === 'legal' && <LegalWorkspace />}
+                {activeView === 'whatsnew' && <WhatsNewView />}
               </Suspense>
             )}
           </ErrorBoundary>
@@ -787,6 +860,11 @@ function WorkspaceShell() {
       <DataBackupModal open={backupOpen} onClose={() => setBackupOpen(false)} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <UpdatesFeedbackModal open={updatesOpen} onClose={() => setUpdatesOpen(false)} />
+      <FirstVisitTour
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onOpenBackup={() => setBackupOpen(true)}
+      />
       <OfflineIndicator />
     </div>
   );

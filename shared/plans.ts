@@ -1,6 +1,6 @@
-export type PlanKey = 'Guest' | 'Free' | 'Standard' | 'Pro' | 'Ultimate' | 'Admin';
-export type PublicPlanTier = 'Free' | 'Standard' | 'Pro' | 'Ultimate';
-export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate';
+export type PlanKey = 'Guest' | 'Free' | 'Standard' | 'Pro' | 'Ultimate' | 'Team' | 'Admin';
+export type PublicPlanTier = 'Free' | 'Standard' | 'Pro' | 'Ultimate' | 'Team';
+export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate' | 'Team';
 export type ToolId =
   | 'market'
   | 'backtest'
@@ -15,12 +15,15 @@ export type ToolId =
   | 'tools'
   | 'hub'
   | 'workflows'
-  | 'chat';
+  | 'chat'
+  | 'team';
 
 export interface PlanConfig {
   key: PlanKey;
   label: string;
   priceUsd: number;
+  billingCycle?: 'monthly' | 'annual';
+  monthlyEquivalentUsd?: number;
   monthlyMessages: number;
   monthlyAnalyses: number;
   dailyAiCap: number;
@@ -79,12 +82,12 @@ export const PLAN_CONFIG: Record<PlanKey, PlanConfig> = {
     thinkingLevel: 'minimal',
     fairUseNote: '5 AI chart analyses per month on the fast capped model.',
     allowedTools: ['market', 'chat', 'scanner', 'backtest', 'tools', 'hub', 'workflows', 'make', 'research', 'files'],
-    upgradeCopy: 'Standard ($5/mo) raises this to 40 analyses/mo, faster paid routing, and Screen Copilot.',
+    upgradeCopy: 'Standard ($10/mo) raises this to 40 analyses/mo, faster paid routing, and Screen Copilot.',
   },
   Standard: {
     key: 'Standard',
     label: 'Standard',
-    priceUsd: 5,
+    priceUsd: 10,
     monthlyMessages: 250,
     monthlyAnalyses: 40,
     dailyAiCap: 45,
@@ -94,12 +97,12 @@ export const PLAN_CONFIG: Record<PlanKey, PlanConfig> = {
     thinkingLevel: 'low',
     fairUseNote: '40 chart analyses and 250 messages per month.',
     allowedTools: ['market', 'chat', 'scanner', 'backtest', 'copilot', 'tools', 'hub', 'workflows', 'make', 'research', 'files', 'images'],
-    upgradeCopy: 'Pro ($15/mo) raises this to 200 analyses/mo with deeper reasoning and Options Lab.',
+    upgradeCopy: 'Pro ($25/mo) raises this to 200 analyses/mo with deeper reasoning and Options Lab.',
   },
   Pro: {
     key: 'Pro',
     label: 'Pro',
-    priceUsd: 15,
+    priceUsd: 25,
     monthlyMessages: 1200,
     monthlyAnalyses: 200,
     dailyAiCap: 150,
@@ -109,12 +112,14 @@ export const PLAN_CONFIG: Record<PlanKey, PlanConfig> = {
     thinkingLevel: 'medium',
     fairUseNote: '200 analyses/mo with fair-use daily protection.',
     allowedTools: ALL_TOOLS,
-    upgradeCopy: 'Ultimate ($35/mo) adds 1,000 analyses/mo and the strongest model for deep analysis.',
+    upgradeCopy: 'Ultimate ($50/mo) adds 1,000 analyses/mo and the strongest model for deep analysis.',
   },
   Ultimate: {
     key: 'Ultimate',
     label: 'Ultimate',
-    priceUsd: 35,
+    priceUsd: 50,
+    billingCycle: 'monthly',
+    monthlyEquivalentUsd: 50,
     monthlyMessages: 5000,
     monthlyAnalyses: 1000,
     dailyAiCap: 400,
@@ -124,7 +129,24 @@ export const PLAN_CONFIG: Record<PlanKey, PlanConfig> = {
     thinkingLevel: 'high',
     fairUseNote: '1,000 analyses/mo fair-use cap with priority model routing.',
     allowedTools: ALL_TOOLS,
-    upgradeCopy: 'Top plan active.',
+    upgradeCopy: 'Team Annual ($250/yr) adds up to 5 seats, Shared Playbook & daily desk briefings.',
+  },
+  Team: {
+    key: 'Team',
+    label: 'Team Annual',
+    priceUsd: 250,
+    billingCycle: 'annual',
+    monthlyEquivalentUsd: 20.83,
+    monthlyMessages: 6000,
+    monthlyAnalyses: 1200,
+    dailyAiCap: 500,
+    maxPerMinute: 80,
+    maxOutputTokens: 4096,
+    modelTier: 'ultimate',
+    thinkingLevel: 'high',
+    fairUseNote: 'Up to 5 team seats, Shared Playbook & daily desk briefing exports billed annually.',
+    allowedTools: [...ALL_TOOLS, 'team'],
+    upgradeCopy: 'Team Annual ($250/yr) active.',
   },
   Admin: {
     key: 'Admin',
@@ -138,7 +160,7 @@ export const PLAN_CONFIG: Record<PlanKey, PlanConfig> = {
     modelTier: 'ultimate',
     thinkingLevel: 'high',
     fairUseNote: 'Creator admin access.',
-    allowedTools: ALL_TOOLS,
+    allowedTools: [...ALL_TOOLS, 'team'],
     upgradeCopy: 'Admin access active.',
   },
 };
@@ -149,6 +171,7 @@ export function normalizePlanKey(raw?: string | null): PlanKey {
   if (raw === 'Standard' || raw === 'Starter') return 'Standard';
   if (raw === 'Pro') return 'Pro';
   if (raw === 'Ultimate') return 'Ultimate';
+  if (raw === 'Team') return 'Team';
   return 'Free';
 }
 
@@ -164,10 +187,12 @@ export function nextUpgradeTier(tier: PlanKey): PaidPlanTier | null {
   if (tier === 'Guest' || tier === 'Free') return 'Standard';
   if (tier === 'Standard') return 'Pro';
   if (tier === 'Pro') return 'Ultimate';
+  if (tier === 'Ultimate') return 'Team';
   return null;
 }
 
 export function getRequiredTierForTool(tool: ToolId): PaidPlanTier {
+  if (tool === 'team') return 'Team';
   if (PLAN_CONFIG.Standard.allowedTools.includes(tool)) return 'Standard';
   if (PLAN_CONFIG.Pro.allowedTools.includes(tool)) return 'Pro';
   return 'Ultimate';
@@ -207,4 +232,5 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   hub: 'Notes, Email & Ops',
   workflows: 'Workflows',
   chat: 'Ask Anything',
+  team: 'Team Hub',
 };

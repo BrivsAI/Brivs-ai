@@ -16,10 +16,12 @@ import {
   Play,
   RefreshCw,
   Send,
+  Share2,
   ShieldCheck,
   Square,
   Terminal,
   Upload,
+  Wallet,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { authFetch } from '../utils/apiClient';
@@ -35,6 +37,7 @@ import {
   type MarketCandle,
 } from '../utils/tradingEngine';
 import { MarkdownContent } from './MarkdownContent';
+import { downloadAnalysisShareCard } from '../utils/shareAnalysisCard';
 
 function normalizeLiveSymbol(raw: string): string {
   const s = raw.trim().toUpperCase().replace(/\s+/g, '');
@@ -152,7 +155,12 @@ server.listen(PORT, '127.0.0.1', () => {
 });
 `;
 
-export function CopilotWorkspace() {
+interface CopilotWorkspaceProps {
+  embedded?: boolean;
+  onSendToPaper?: (symbol: string) => void;
+}
+
+export function CopilotWorkspace({ embedded = false, onSendToPaper }: CopilotWorkspaceProps = {}) {
   const { saveWorkflow, setActiveView, incrementUsage, launchChatWithPrompt } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<'screen' | 'desktop'>('screen');
@@ -819,16 +827,87 @@ export function CopilotWorkspace() {
   };
 
   const hudUrl = buildHudUrl();
+  const [sharedCard, setSharedCard] = useState(false);
+
+  const prevFrameDiff = (() => {
+    if (!analysis || frameHistory.length < 2) return null;
+    const activeIdx = frameHistory.findIndex((f) => f.id === activeFrameId);
+    const prevEntry =
+      activeIdx >= 0 && activeIdx + 1 < frameHistory.length
+        ? frameHistory[activeIdx + 1]
+        : activeIdx === -1
+        ? frameHistory[1]
+        : null;
+    if (!prevEntry) return null;
+    const curTr = analysis.tradeRead;
+    const oldTr = prevEntry.analysis.tradeRead;
+    const notes: string[] = [];
+    if (curTr && oldTr) {
+      if (curTr.bias !== oldTr.bias) {
+        notes.push(`Bias shifted ${oldTr.bias} → ${curTr.bias}`);
+      } else {
+        notes.push(`Bias held ${curTr.bias}`);
+      }
+      const delta = curTr.convictionPct - oldTr.convictionPct;
+      if (delta !== 0) {
+        notes.push(`Conviction ${delta > 0 ? '+' : ''}${delta}% (${oldTr.convictionPct}% → ${curTr.convictionPct}%)`);
+      }
+      if (curTr.setupGrade !== oldTr.setupGrade) {
+        notes.push(`Grade ${oldTr.setupGrade} → ${curTr.setupGrade}`);
+      }
+    } else if (prevEntry.analysis.capturedAtLabel) {
+      notes.push(`Compared to capture at ${prevEntry.analysis.capturedAtLabel}`);
+    }
+    return notes.length > 0 ? { at: prevEntry.analysis.capturedAtLabel, notes } : null;
+  })();
+
+  const handleShareLensCard = () => {
+    if (!analysis) return;
+    const tr = analysis.tradeRead;
+    const lowerBias = (tr?.bias || '').toLowerCase();
+    const normBias: 'bullish' | 'bearish' | 'neutral' = lowerBias.includes('bull')
+      ? 'bullish'
+      : lowerBias.includes('bear')
+      ? 'bearish'
+      : 'neutral';
+    downloadAnalysisShareCard({
+      symbol: (liveTickerInput || 'SCREEN').toUpperCase(),
+      timeframe: focusMode === 'trading' ? 'Live Lens' : 'Screen Read',
+      title: 'BRIVS Live Lens Readout',
+      bias: normBias,
+      confidenceLabel: tr ? `${tr.convictionPct}% · Grade ${tr.setupGrade}` : undefined,
+      summary: analysis.summary,
+      highlights: analysis.observations.slice(0, 4),
+      levels: tr
+        ? [
+            { label: 'Entry', price: tr.entryZone, tone: 'neutral' as const },
+            { label: 'Stop', price: tr.invalidation, tone: 'resistance' as const },
+            { label: 'Targets', price: tr.targets, tone: 'support' as const },
+          ]
+        : [],
+      invalidation: tr?.trapWarning || undefined,
+      sourceLabel: 'BRIVS Live Lens',
+      date: new Date(),
+    });
+    setSharedCard(true);
+    window.setTimeout(() => setSharedCard(false), 2200);
+  };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+    <div className={embedded ? 'space-y-5' : 'max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5'}>
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Screen Copilot &amp; Desktop Control
-          </h1>
+          {embedded ? (
+            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Live Lens
+            </h2>
+          ) : (
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+              Live Lens
+            </h1>
+          )}
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Share any chart or browser tab for live AI vision guidance, and mirror the verdict live onto a second monitor or floating overlay.
+            Share TradingView, a broker tab, or any screenshot for instant AI chart reads, live Monitor 2 HUD sync, and frame-by-frame diffs.
           </p>
         </div>
 
@@ -838,22 +917,22 @@ export function CopilotWorkspace() {
             onClick={() => setActiveTab('screen')}
             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
               activeTab === 'screen'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Live Screen Copilot
+            Live Lens
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('desktop')}
             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
               activeTab === 'desktop'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            Desktop Takeover Guide
+            Desktop Bridge
           </button>
         </div>
       </div>
@@ -1057,7 +1136,7 @@ export function CopilotWorkspace() {
             <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Copilot Focus Mode
+                  Focus Mode
                 </span>
                 <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
                   {(
@@ -1220,13 +1299,35 @@ export function CopilotWorkspace() {
           {/* Right: Structured Copilot Output */}
           <div className="min-w-0 xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                2. Live Guidance &amp; Actions
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  2. Live Guidance &amp; Actions
+                </h2>
+              </div>
               {analysis && (
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                  {analysis.capturedAtLabel}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {analysis.capturedAtLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleShareLensCard}
+                    title="Download branded brivsai.com PNG card"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                  >
+                    {sharedCard ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Share</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1236,11 +1337,22 @@ export function CopilotWorkspace() {
                   Waiting for your first screen capture
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                  Start sharing a screen or tab, then press Analyze Frame Now to inspect what is visible and get guided next actions.
+                  Start sharing a screen or tab, upload a screenshot, or press Ctrl+V to inspect what is visible with Live Lens.
                 </p>
               </div>
             ) : (
               <div className="space-y-4">
+                {prevFrameDiff && (
+                  <div className="rounded-lg border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/25 px-3 py-2 space-y-0.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+                      Since last capture ({prevFrameDiff.at})
+                    </p>
+                    <p className="text-xs text-slate-700 dark:text-slate-200 tabular-nums">
+                      {prevFrameDiff.notes.join(' · ')}
+                    </p>
+                  </div>
+                )}
+
                 {analysis.tradeRead && (
                   <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-slate-950 p-4 space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -1324,18 +1436,30 @@ export function CopilotWorkspace() {
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-[10px] text-slate-500 dark:text-slate-400">
                         Educational decision support — size with hard stops.
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveView('trading')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
-                      >
-                        <BarChart3 className="w-3 h-3" aria-hidden="true" />
-                        <span>Open Trading Lab</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onSendToPaper && (
+                          <button
+                            type="button"
+                            onClick={() => onSendToPaper(normalizeLiveSymbol(liveTickerInput || 'SPY'))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-[11px] font-medium hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap"
+                          >
+                            <Wallet className="w-3 h-3" aria-hidden="true" />
+                            <span>Paper Trade</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveView('trading')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 whitespace-nowrap"
+                        >
+                          <BarChart3 className="w-3 h-3" aria-hidden="true" />
+                          <span>Open Terminal</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1397,7 +1521,7 @@ export function CopilotWorkspace() {
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Ask Copilot About This Screen
+                      Ask Live Lens About This Screen
                     </h3>
                   </div>
 
@@ -1405,9 +1529,9 @@ export function CopilotWorkspace() {
                     {(focusMode === 'trading'
                       ? [
                           'Exact entry, stop & target?',
+                          'Challenge this read — argue the other side',
                           'Where is the trap/fakeout?',
                           'Bull vs Bear odds?',
-                          'Should I wait or enter?',
                         ]
                       : [
                           'What should I click next?',
@@ -1486,7 +1610,7 @@ export function CopilotWorkspace() {
                     type="button"
                     onClick={() =>
                       launchChatWithPrompt(
-                        `Here is what BRIVS Screen Copilot saw on my screen:\nSummary: ${analysis.summary}\nNext actions: ${analysis.nextActions.join('; ')}\nHelp me walk through step 1 in detail.`
+                        `Here is what BRIVS Live Lens saw on my screen:\nSummary: ${analysis.summary}\nNext actions: ${analysis.nextActions.join('; ')}\nHelp me walk through step 1 in detail.`
                       )
                     }
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"

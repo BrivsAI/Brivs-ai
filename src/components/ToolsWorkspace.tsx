@@ -48,7 +48,7 @@ const COPY_TEMPLATES: CopyTemplate[] = [
     category: 'TikTok / Reels Hooks',
     title: 'Contrarian Curiosity Hook',
     template:
-      'Most people pay $50–$100/mo for bloated AI subscriptions they barely touch. Here is how I run charts, invoices, and content from one $15 workstation.',
+      'Most people pay $50–$100/mo for bloated AI subscriptions they barely touch. Here is how I run charts, invoices, and content from one $25 workstation.',
   },
   {
     id: 'hk_3',
@@ -95,7 +95,7 @@ const COPY_TEMPLATES: CopyTemplate[] = [
     category: 'Objection Handlers',
     title: '"It is too expensive"',
     template:
-      'Totally fair to watch costs. That is why Standard is just $5/mo—if it saves you even one bad trade or one hour of client admin this month, it paid for itself several times over.',
+      'Totally fair to watch costs. That is why Standard is just $10/mo—if it saves you even one bad trade or one hour of client admin this month, it paid for itself several times over.',
   },
   {
     id: 'ob_2',

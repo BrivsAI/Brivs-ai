@@ -17,6 +17,7 @@ export interface ToolGuideItem {
         tab:
           | 'analyzer'
           | 'replay'
+          | 'paper'
           | 'playbook'
           | 'trackrecord'
           | 'scanner'
@@ -59,6 +60,20 @@ export const TOOL_GUIDES: ToolGuideItem[] = [
     ],
     tip: 'Zero AI calls or sign-in required — your streak and best run auto-save on this device.',
     target: { kind: 'tradingTab', tab: 'replay' },
+  },
+  {
+    id: 'paper',
+    title: 'Paper Trading Account',
+    category: 'Trading Desks',
+    summary: 'Practice trades with a custom virtual starting balance ($1k–$1M presets or any dollar amount), live quotes, open positions, unrealized P&L, and closed history.',
+    steps: [
+      'Click Start: $100k in the top right to pick a preset ($1k–$1M) or type your own starting equity.',
+      'Enter any ticker (or tap a quick symbol), pick Long or Short, enter shares/units, and submit.',
+      'Track live unrealized P&L in Open Positions and click Close to lock in realized gains or losses.',
+      'Use Reset anytime to restart fresh at your chosen starting balance — saved locally and in JSON backups.',
+    ],
+    tip: 'Pair Paper Trading with Live Lens or the Chart Replay Game to test rules before risking real money.',
+    target: { kind: 'tradingTab', tab: 'paper' },
   },
   {
     id: 'trackrecord',
@@ -240,7 +255,7 @@ export const TOOL_GUIDES: ToolGuideItem[] = [
     steps: [
       'Click Sign in in the header to link your Google account.',
       'Check Saved locally / Cloud synced in the sidebar footer anytime to back up JSON data.',
-      'Compare Free, Standard ($5), Pro ($15), and Ultimate ($35) plans inside Plans & Usage.',
+      'Compare Free, Standard ($10), Pro ($25), Ultimate ($50), and Team ($250/yr) plans inside Plans & Usage.',
     ],
     tip: 'Even before signing in, your workspace auto-saves safely on this device.',
     target: { kind: 'view', view: 'plans' },

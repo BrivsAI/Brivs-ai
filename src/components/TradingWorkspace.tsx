@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -43,11 +43,17 @@ import { MarketTerminal } from './MarketTerminal';
 import { TrackRecordDesk } from './TrackRecordDesk';
 import { TradingViewDesk } from './TradingViewDesk';
 import { ChartReplayDesk } from './ChartReplayDesk';
+import { PaperTradingDesk } from './PaperTradingDesk';
+import { CopilotWorkspace } from './CopilotWorkspace';
+import { TeamDesk } from './TeamDesk';
 import { downloadAnalysisShareCard, extractHighlightsFromMarkdown } from '../utils/shareAnalysisCard';
 
 type TradingTab =
   | 'analyzer'
   | 'replay'
+  | 'paper'
+  | 'livelens'
+  | 'team'
   | 'playbook'
   | 'trackrecord'
   | 'scanner'
@@ -657,7 +663,7 @@ export function TradingWorkspace() {
   const [terminalOverrideSymbol, setTerminalOverrideSymbol] = useState<string | undefined>(undefined);
 
   const hasFullSuiteEntitlement =
-    isAdmin || (subscriptionStatus === 'active' && (plan === 'Pro' || plan === 'Ultimate'));
+    isAdmin || (subscriptionStatus === 'active' && (plan === 'Pro' || plan === 'Ultimate' || plan === 'Team'));
 
   const [experienceMode, setExperienceMode] = useState<'simple' | 'pro'>(() => {
     try {
@@ -694,10 +700,11 @@ export function TradingWorkspace() {
       setTab((prev) =>
         prev === 'analyzer' ||
         prev === 'replay' ||
+        prev === 'paper' ||
+        prev === 'livelens' ||
         prev === 'scanner' ||
         prev === 'journal' ||
-        prev === 'trackrecord' ||
-        prev === 'tradingview'
+        prev === 'trackrecord'
           ? prev
           : 'analyzer'
       );
@@ -710,6 +717,8 @@ export function TradingWorkspace() {
     const validTabs: TradingTab[] = [
       'analyzer',
       'replay',
+      'paper',
+      'livelens',
       'playbook',
       'trackrecord',
       'scanner',
@@ -720,10 +729,11 @@ export function TradingWorkspace() {
       'journal',
       'watchlist',
       'tradingview',
+      'team',
     ];
     if (validTabs.includes(pendingTradingTab as TradingTab)) {
       const target = pendingTradingTab as TradingTab;
-      const simpleSet: TradingTab[] = ['analyzer', 'replay', 'scanner', 'journal', 'trackrecord', 'tradingview'];
+      const simpleSet: TradingTab[] = ['analyzer', 'replay', 'paper', 'livelens', 'scanner', 'journal', 'trackrecord'];
       if (!simpleSet.includes(target)) {
         setExperienceMode('pro');
       }
@@ -731,6 +741,27 @@ export function TradingWorkspace() {
     }
     setPendingTradingTab(null);
   }, [pendingTradingTab, setPendingTradingTab]);
+
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   // Tab 1: Analyzer + Live Market Lookup + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
@@ -1439,30 +1470,32 @@ export function TradingWorkspace() {
     }
   };
 
-  const ALL_TABS: Array<{ id: TradingTab; label: string }> = [
+  const PRIMARY_TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Terminal' },
     { id: 'replay', label: 'Replay' },
-    { id: 'playbook', label: 'Playbook' },
+    { id: 'paper', label: 'Paper' },
+    { id: 'livelens', label: 'Live Lens' },
+    { id: 'scanner', label: 'Scanner' },
+    { id: 'journal', label: 'Journal' },
     { id: 'trackrecord', label: 'Track Record' },
-    { id: 'scanner', label: 'Scanner' },
-    { id: 'backtest', label: 'Backtest' },
-    { id: 'options', label: 'Options' },
-    { id: 'montecarlo', label: 'Monte Carlo' },
-    { id: 'risk', label: 'Risk' },
-    { id: 'journal', label: 'Journal' },
-    { id: 'watchlist', label: 'Watchlist' },
-    { id: 'tradingview', label: 'TradingView' },
   ];
 
-  const SIMPLE_TABS: Array<{ id: TradingTab; label: string }> = [
-    { id: 'analyzer', label: 'Chart & AI' },
-    { id: 'replay', label: 'Replay' },
-    { id: 'scanner', label: 'Scanner' },
-    { id: 'journal', label: 'Journal' },
+  const MORE_TABS: Array<{ id: TradingTab; label: string; proOnly?: boolean }> = [
+    { id: 'team', label: 'Team Hub ($250/yr)' },
     { id: 'tradingview', label: 'TradingView' },
+    { id: 'playbook', label: 'Playbook', proOnly: true },
+    { id: 'backtest', label: 'Backtest', proOnly: true },
+    { id: 'options', label: 'Options', proOnly: true },
+    { id: 'montecarlo', label: 'Monte Carlo', proOnly: true },
+    { id: 'risk', label: 'Risk', proOnly: true },
+    { id: 'watchlist', label: 'Watchlist', proOnly: true },
   ];
 
-  const visibleTabs = experienceMode === 'simple' ? SIMPLE_TABS : ALL_TABS;
+  const visibleMoreTabs =
+    experienceMode === 'simple'
+      ? MORE_TABS.filter((t) => !t.proOnly)
+      : MORE_TABS;
+  const activeMoreTab = visibleMoreTabs.find((t) => t.id === tab);
   const isTerminalTab = tab === 'analyzer';
 
   return (
@@ -1483,37 +1516,85 @@ export function TradingWorkspace() {
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {experienceMode === 'simple'
-                ? 'Live global charts, quick market scanning, and trade notes. Switch to Pro anytime for backtesting, options, and risk models.'
-                : 'Flagship interactive charting terminal, structured AI chart analyst, multi-ticker scanner, strategy backtesting, options payoff builder, Monte Carlo risk simulator, and trade journal. Educational research only.'}
+                ? 'Live charts, replay practice, paper trading, live lens, scanner, and trade notes.'
+                : 'Live charting terminal, AI analyst, replay game, paper trading, Live Lens, scanner, track record, and quant desks under More.'}
             </p>
           </div>
         )}
 
-        {/* Workspace Switch + Simple / Pro Experience Toggle */}
+        {/* Workspace Switch + More Menu + Simple / Pro Experience Toggle */}
         <div className="flex flex-wrap items-center justify-between gap-2 max-w-full">
-          <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto max-w-full min-w-0">
-            {visibleTabs.map((t) => (
+          <div className="flex flex-nowrap items-center gap-1.5 w-full sm:w-auto max-w-full min-w-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto flex-1 sm:flex-initial max-w-full min-w-0">
+              {PRIMARY_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id);
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    tab === t.id
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div ref={moreMenuRef} className="relative shrink-0">
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setTab(t.id)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  tab === t.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeMoreTab
+                    ? 'border-blue-500/60 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                {t.label}
+                <span>{activeMoreTab ? `More: ${activeMoreTab.label}` : 'More'}</span>
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-            ))}
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-1"
+                >
+                  {MORE_TABS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        if (item.proOnly) {
+                          setExperienceMode('pro');
+                        }
+                        setTab(item.id);
+                        setMoreMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
+                        tab === item.id
+                          ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 font-medium'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {item.proOnly && experienceMode === 'simple' && (
+                        <span className="text-[10px] text-slate-400">Pro</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {experienceMode === 'simple' && (
-              <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
-                5 core views · Pro adds 7 desks
-              </span>
-            )}
             <button
               type="button"
               onClick={() => openHelp(tab)}
@@ -4247,6 +4328,29 @@ export function TradingWorkspace() {
         />
       )}
 
+      {/* TAB: PAPER TRADING VIRTUAL ACCOUNT */}
+      {tab === 'paper' && (
+        <PaperTradingDesk
+          defaultSymbol={liveSymbol || 'SPY'}
+          onOpenSymbolInTerminal={(sym) => {
+            setTerminalOverrideSymbol(sym);
+            setLiveSymbol(sym);
+            setTab('analyzer');
+          }}
+        />
+      )}
+
+      {/* TAB: LIVE LENS (formerly Screen Copilot) */}
+      {tab === 'livelens' && (
+        <CopilotWorkspace
+          embedded
+          onSendToPaper={(sym) => {
+            setLiveSymbol(sym);
+            setTab('paper');
+          }}
+        />
+      )}
+
       {/* TAB: TRADINGVIEW BRIDGE */}
       {tab === 'tradingview' && (
         <TradingViewDesk
@@ -4263,6 +4367,16 @@ export function TradingWorkspace() {
           onOpenBacktest={() => {
             setExperienceMode('pro');
             setTab('backtest');
+          }}
+        />
+      )}
+      {/* TAB: TEAM HUB ($250/yr Annual Plan Feature) */}
+      {tab === 'team' && (
+        <TeamDesk
+          onOpenSymbol={(sym) => {
+            setTerminalOverrideSymbol(sym);
+            setLiveSymbol(sym);
+            setTab('analyzer');
           }}
         />
       )}

@@ -49,7 +49,7 @@ const WORKSPACE_ENTRIES: Array<{
   { view: 'tools', label: 'Money & Tools', subtitle: 'Invoice builder, profit calculator & MRR sim', icon: Calculator },
   { view: 'make', label: 'Make Something', subtitle: 'Turn rough ideas into brand & project plans', icon: Hammer },
   { view: 'images', label: 'Media Studio', subtitle: 'Images, graphics & motion reels', icon: Image },
-  { view: 'copilot', label: 'Screen Copilot', subtitle: 'Shared screen guidance & screenshot Q&A', icon: Monitor },
+  { view: 'copilot', label: 'Live Lens', subtitle: 'Live screen vision, HUD sync & frame diffs', icon: Monitor },
 ];
 
 export function CommandPalette({

@@ -6,10 +6,12 @@ import {
   Copy,
   Download,
   KeyRound,
+  Link2,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Target,
   Users,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -18,12 +20,14 @@ import {
   ADMIN_EMAIL,
   computeAdminRevenueSummary,
   FEEDBACK_EMAIL,
+  formatRenewalDate,
   VENMO_HANDLE,
   type PaidPlanTier,
   type PlanTier,
   type SubscriptionStatus,
 } from '../utils/brivsHelpers';
 import { exportAdminRevenueCsv } from './AdminToolbar';
+import { AdminSecurityPanel } from './AdminSecurityPanel';
 
 interface ServerAnalyticsResponse {
   ok: boolean;
@@ -110,6 +114,9 @@ interface ServerAnalyticsResponse {
 export function AdminWorkspace() {
   const {
     isAdmin,
+    isOwnerAdmin,
+    user,
+    recordSecurityAttempt,
     setActiveView,
     adminUsers,
     adminPaymentRequests,
@@ -142,6 +149,47 @@ export function AdminWorkspace() {
   const [serverStatsError, setServerStatsError] = useState<string | null>(null);
   const [reconcileSummary, setReconcileSummary] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+
+  // Admin Growth & Endpoint Health tools
+  const [mrrGoal, setMrrGoal] = useState<number>(1_000);
+  const [isCheckingHealth, setIsCheckingHealth] = useState(false);
+  const [healthResults, setHealthResults] = useState<
+    Array<{ label: string; path: string; ok: boolean; status: number; latencyMs: number }>
+  >([]);
+
+  const runHealthChecks = async () => {
+    setIsCheckingHealth(true);
+    const targets = [
+      { label: 'Server Liveness', path: '/api/health/live' },
+      { label: 'Live Market Feed (SPY)', path: '/api/market/chart?symbol=SPY&range=5d&interval=1d' },
+      { label: 'Market Scanner', path: '/api/market/scanner?symbols=SPY,QQQ' },
+      { label: 'Track Record API', path: '/api/market/track-record' },
+      { label: 'Stripe Status', path: '/api/billing/stripe/status' },
+    ];
+    const results = await Promise.all(
+      targets.map(async (t) => {
+        const started = performance.now();
+        try {
+          const res = await fetch(t.path);
+          return {
+            ...t,
+            ok: res.ok,
+            status: res.status,
+            latencyMs: Math.round(performance.now() - started),
+          };
+        } catch {
+          return {
+            ...t,
+            ok: false,
+            status: 0,
+            latencyMs: Math.round(performance.now() - started),
+          };
+        }
+      })
+    );
+    setHealthResults(results);
+    setIsCheckingHealth(false);
+  };
 
   const runReconcile = async () => {
     setReconciling(true);
@@ -240,25 +288,48 @@ export function AdminWorkspace() {
     });
   }, [adminUsers, memberSearch]);
 
-  const projectedMrr = goalStd * 5 + goalPro * 15 + goalUlt * 35;
+  const projectedMrr = goalStd * 10 + goalPro * 25 + goalUlt * 50;
+
+  useEffect(() => {
+    if (!isAdmin) {
+      recordSecurityAttempt({
+        outcome: 'unauthorized_admin',
+        method: 'admin_gate',
+        email: user?.email || 'guest',
+        reason: 'Attempted to open Protected Team Admin page',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
 
   if (!isAdmin) {
     return (
-      <div className="max-w-xl mx-auto px-6 py-16 text-center space-y-4">
-        <ShieldAlert className="w-10 h-10 text-slate-400 mx-auto" aria-hidden="true" />
+      <div className="max-w-lg mx-auto px-6 py-16 text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" aria-hidden="true" />
+        </div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-          Creator Admin Access Only
+          Protected Team Area
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          This revenue and analytics hub is restricted to the verified BRIVS AI creator account.
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          This workspace is restricted to the owner and authorized BRIVS AI team admins. Sign in with an approved Google account to continue. For security, this attempt has been logged.
         </p>
-        <button
-          type="button"
-          onClick={() => setActiveView('home')}
-          className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
-        >
-          Back to Home
-        </button>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => setActiveView('home')}
+            className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+          >
+            Back to Home
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('plans')}
+            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            View Plans
+          </button>
+        </div>
       </div>
     );
   }
@@ -321,7 +392,7 @@ export function AdminWorkspace() {
             </h1>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Track Venmo (@{VENMO_HANDLE}) subscriptions ($5 / $15 / $35), manage members, generate promo codes, and monitor live AI usage.
+            Track Venmo (@{VENMO_HANDLE}) subscriptions ($10 / $25 / $50 · Team $250/yr), manage members, generate promo codes, and monitor live AI usage.
           </p>
         </div>
 
@@ -535,9 +606,9 @@ export function AdminWorkspace() {
           <div className="space-y-3 text-xs">
             <label className="block space-y-1">
               <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Standard ($5/mo)</span>
+                <span className="text-slate-600 dark:text-slate-400">Standard ($10/mo)</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {goalStd} × $5 = ${goalStd * 5}
+                  {goalStd} × $10 = ${goalStd * 10}
                 </span>
               </div>
               <input
@@ -552,9 +623,9 @@ export function AdminWorkspace() {
 
             <label className="block space-y-1">
               <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Pro ($15/mo)</span>
+                <span className="text-slate-600 dark:text-slate-400">Pro ($25/mo)</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {goalPro} × $15 = ${goalPro * 15}
+                  {goalPro} × $25 = ${goalPro * 25}
                 </span>
               </div>
               <input
@@ -569,9 +640,9 @@ export function AdminWorkspace() {
 
             <label className="block space-y-1">
               <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Ultimate ($35/mo)</span>
+                <span className="text-slate-600 dark:text-slate-400">Ultimate ($50/mo)</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {goalUlt} × $35 = ${goalUlt * 35}
+                  {goalUlt} × $50 = ${goalUlt * 50}
                 </span>
               </div>
               <input
@@ -782,13 +853,19 @@ export function AdminWorkspace() {
                           className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
                         >
                           <option value="Free">Free ($0)</option>
-                          <option value="Standard">Standard ($5)</option>
-                          <option value="Pro">Pro ($15)</option>
-                          <option value="Ultimate">Ultimate ($35)</option>
+                          <option value="Standard">Standard ($10)</option>
+                          <option value="Pro">Pro ($25)</option>
+                          <option value="Ultimate">Ultimate ($50)</option>
+                          <option value="Team">Team ($250/yr)</option>
                         </select>
                       </td>
-                      <td className="px-3 py-2.5 capitalize text-slate-700 dark:text-slate-300">
-                        {member.subscriptionStatus}
+                      <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                        <div className="capitalize">{member.subscriptionStatus}</div>
+                        {member.renewsAt && member.subscriptionStatus === 'active' && (
+                          <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                            Renews {formatRenewalDate(member.renewsAt)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         {isOwner ? (
@@ -840,9 +917,10 @@ export function AdminWorkspace() {
                 onChange={(e) => setGenPlan(e.target.value as PaidPlanTier)}
                 className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
               >
-                <option value="Standard">Standard ($5)</option>
-                <option value="Pro">Pro ($15)</option>
-                <option value="Ultimate">Ultimate ($35)</option>
+                <option value="Standard">Standard ($10)</option>
+                <option value="Pro">Pro ($25)</option>
+                <option value="Ultimate">Ultimate ($50)</option>
+                <option value="Team">Team ($250/yr)</option>
               </select>
             </label>
 
@@ -1065,6 +1143,169 @@ export function AdminWorkspace() {
           )}
         </section>
       </div>
+
+      {/* Growth & Launch Ops Toolkit */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* MRR Target Tracker */}
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Target className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                MRR Target Tracker
+              </h2>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-blue-600 dark:text-blue-400 font-semibold">
+              {Math.min(100, Math.round((summary.mrrUsd / Math.max(1, mrrGoal)) * 100))}%
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {[500, 1_000, 2_500, 5_000, 10_000].map((goal) => (
+              <button
+                key={goal}
+                type="button"
+                onClick={() => setMrrGoal(goal)}
+                className={`px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                  mrrGoal === goal
+                    ? 'border-blue-600 bg-blue-600 text-white font-semibold'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
+                }`}
+              >
+                ${goal.toLocaleString()}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all"
+                style={{ width: `${Math.min(100, (summary.mrrUsd / Math.max(1, mrrGoal)) * 100)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span>${summary.mrrUsd.toLocaleString()} MRR</span>
+              <span>Goal: ${mrrGoal.toLocaleString()}</span>
+            </div>
+          </div>
+
+          {(() => {
+            const gap = Math.max(0, mrrGoal - summary.mrrUsd);
+            return (
+              <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Standard ($10)</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    +{Math.ceil(gap / 10)}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Pro ($25)</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    +{Math.ceil(gap / 25)}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Ultimate ($50)</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    +{Math.ceil(gap / 50)}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Quick Marketing / Growth Links */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <Link2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <span>One-Click Share Links</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: 'lnk_demo', label: 'SPY Demo', url: 'https://brivsai.com/?view=trading&start=spy' },
+                { key: 'lnk_whatsnew', label: "What's New", url: 'https://brivsai.com/whats-new' },
+                { key: 'lnk_lens', label: 'Live Lens', url: 'https://brivsai.com/?view=copilot' },
+                { key: 'lnk_plans', label: 'Pricing', url: 'https://brivsai.com/?view=plans' },
+              ].map((lnk) => (
+                <button
+                  key={lnk.key}
+                  type="button"
+                  onClick={() => void handleCopy(lnk.key, lnk.url)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                >
+                  {copiedKey === lnk.key ? (
+                    <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{copiedKey === lnk.key ? 'Copied' : lnk.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Live Endpoint Health Check */}
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Live Endpoint Health Check
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Ping critical APIs directly to verify uptime, market feeds, and Stripe readiness.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isCheckingHealth}
+              onClick={() => void runHealthChecks()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingHealth ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{isCheckingHealth ? 'Checking...' : 'Run Health Check'}</span>
+            </button>
+          </div>
+
+          {healthResults.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+              Click Run Health Check to measure live response status and latency across core routes.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+              {healthResults.map((r) => (
+                <div key={r.path} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{r.label}</p>
+                    <p className="text-[11px] font-mono text-slate-400 truncate">{r.path}</p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                    <span className="text-slate-500 dark:text-slate-400">{r.latencyMs}ms</span>
+                    <span
+                      className={`font-semibold ${
+                        r.ok
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {r.status > 0 ? `${r.status} ${r.ok ? 'OK' : 'ERR'}` : 'OFFLINE'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Scaling note: Stripe webhook cache &amp; rate limits currently run in memory — move both to Firestore/Redis before running multiple server instances.
+          </p>
+        </section>
+      </div>
+
+      {/* Protected Team Admin Access & Login Attempts Security Log */}
+      <AdminSecurityPanel isOwnerAdmin={isOwnerAdmin} />
     </div>
   );
 }

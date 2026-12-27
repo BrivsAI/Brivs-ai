@@ -35,7 +35,7 @@ import {
   type VideoStoryboard,
 } from '../utils/motionVideo';
 import { BrivsLogo } from './BrivsLogo';
-import { LiveMarketPulse } from './LiveMarketPulse';
+import { HomeDashboardSections } from './HomeDashboardSections';
 import { MarkdownContent } from './MarkdownContent';
 
 type ComposerMode = 'chat' | 'image' | 'video';
@@ -897,7 +897,16 @@ export function ChatWorkspace() {
         await saveConversationTurn(activeConversationId, storedUserText, finalReply, 'chat');
         void incrementUsage('message');
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        const errName = err instanceof Error ? err.name : '';
+        const errText = err instanceof Error ? err.message : '';
+        const isTimeout =
+          errName === 'TimeoutError' ||
+          /\b(timeout|timed out|504|gateway timeout|took longer than expected)\b/i.test(errText);
+        if (isTimeout) {
+          setErrorMsg(
+            'That response timed out before finishing. Your prompt is safe — try again in a moment or switch to Fast mode for quicker answers.'
+          );
+        } else if (err instanceof DOMException && err.name === 'AbortError') {
           if (fullText.trim()) {
             await saveConversationTurn(activeConversationId, storedUserText, fullText.trim(), 'chat');
             void incrementUsage('message');
@@ -1337,12 +1346,11 @@ export function ChatWorkspace() {
 
             {composer}
 
-            <LiveMarketPulse
+            <HomeDashboardSections
               onAskTicker={(prompt) => void sendMessage(prompt, undefined, 'chat')}
               onOpenMarkets={() => setActiveView('trading')}
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+              starterPrompts={
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
               {STARTER_ACTIONS.map((item) => (
                 <button
                   key={item.label}
@@ -1358,7 +1366,9 @@ export function ChatWorkspace() {
                   </p>
                 </button>
               ))}
-            </div>
+                </div>
+              }
+            />
 
             {errorMsg && (
               <div

@@ -93,7 +93,7 @@ const LAUNCH_CARDS: LaunchCard[] = [
   },
   {
     id: 'copilot',
-    title: 'Screen Copilot',
+    title: 'Live Lens',
     description: 'Analyze live shared tabs, uploaded screenshots, or pasted images for immediate guided next steps.',
     example: 'Upload, paste, or share any screen for AI guidance',
     icon: Monitor,
@@ -165,7 +165,7 @@ export function HomeLaunchpad() {
               Live charts with grounded analysis.
             </h1>
             <p className="text-sm md:text-base text-slate-300 leading-relaxed max-w-2xl">
-              View live candles in fullscreen, calculate EMA, RSI, ATR, and key levels on the server, and get concise reads tied directly to the chart data—plus backtesting, scanner, and Screen Copilot.
+              View live candles in fullscreen, calculate EMA, RSI, ATR, and key levels on the server, and get concise reads tied directly to the chart data—plus backtesting, scanner, and Live Lens.
             </p>
           </div>
 

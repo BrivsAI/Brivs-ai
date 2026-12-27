@@ -14,10 +14,11 @@ export type WorkspaceView =
   | 'copilot'
   | 'plans'
   | 'admin'
-  | 'legal';
+  | 'legal'
+  | 'whatsnew';
 
-export type PlanTier = 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate';
-export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate';
+export type PlanTier = 'Free' | 'Standard' | 'Starter' | 'Pro' | 'Ultimate' | 'Team';
+export type PaidPlanTier = 'Standard' | 'Pro' | 'Ultimate' | 'Team';
 export type LegacyCompatiblePaidPlan = 'Starter' | PaidPlanTier;
 export type SubscriptionStatus = 'trial' | 'active' | 'pending';
 
@@ -37,7 +38,40 @@ export function normalizePlanTier(raw?: string | null): PaidPlanTier | 'Free' {
   if (raw === 'Standard' || raw === 'Starter') return 'Standard';
   if (raw === 'Pro') return 'Pro';
   if (raw === 'Ultimate') return 'Ultimate';
+  if (raw === 'Team') return 'Team';
   return 'Free';
+}
+
+export function getPlanMonthlyMrrUsd(tier: PaidPlanTier | 'Free'): number {
+  if (tier === 'Free') return 0;
+  if (tier === 'Team') return Math.round((PLAN_CONFIG.Team.priceUsd / 12) * 100) / 100;
+  return getPlanDefinition(tier).priceUsd;
+}
+
+export function computeDefaultRenewalIso(plan: PlanTier, fromMs = Date.now()): string | null {
+  const norm = normalizePlanTier(plan);
+  if (norm === 'Free') return null;
+  const d = new Date(fromMs);
+  if (norm === 'Team') {
+    d.setUTCFullYear(d.getUTCFullYear() + 1);
+  } else {
+    d.setUTCMonth(d.getUTCMonth() + 1);
+  }
+  return d.toISOString();
+}
+
+export function formatRenewalDate(iso?: string | null): string {
+  if (!iso) return 'No renewal date';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'No renewal date';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function daysUntilRenewal(iso?: string | null, nowMs = Date.now()): number | null {
+  if (!iso) return null;
+  const target = new Date(iso).getTime();
+  if (Number.isNaN(target)) return null;
+  return Math.max(0, Math.ceil((target - nowMs) / 86_400_000));
 }
 
 export interface PlanDefinition {
@@ -81,7 +115,7 @@ export const PLAN_CATALOG: PlanDefinition[] = [
       `${PLAN_CONFIG.Standard.monthlyAnalyses} grounded AI chart reads/mo (live indicators)`,
       `${PLAN_CONFIG.Standard.monthlyMessages} messages/mo across chat & file analysis`,
       'Cloud sync across phone & desktop + full backups',
-      'Market Research, Media Studio & Screen Copilot included',
+      'Market Research, Media Studio & Live Lens included',
     ],
   },
   {
@@ -112,7 +146,22 @@ export const PLAN_CATALOG: PlanDefinition[] = [
       'Everything in Pro + priority model routing',
       `${PLAN_CONFIG.Ultimate.monthlyAnalyses.toLocaleString()} chart reads/mo · ${PLAN_CONFIG.Ultimate.monthlyMessages.toLocaleString()} messages/mo`,
       'Strongest reasoning tier for complex setups & reviews',
-      'Full CSV/JSON exports, Screen Copilot & live alerts',
+      'Full CSV/JSON exports, Live Lens & live alerts',
+    ],
+  },
+  {
+    tier: 'Team',
+    audience: 'Best value for small teams (5 seats)',
+    priceUsd: PLAN_CONFIG.Team.priceUsd,
+    priceLabel: `$${PLAN_CONFIG.Team.priceUsd}`,
+    cadence: 'per year (~$20.83/mo)',
+    monthlyMessages: PLAN_CONFIG.Team.monthlyMessages,
+    monthlyAnalyses: PLAN_CONFIG.Team.monthlyAnalyses,
+    highlights: [
+      'Up to 5 team seats under one annual plan (saves 58%+ vs Ultimate)',
+      'Exclusive Team Hub: Shared Playbook & trade setup boards',
+      'One-click Daily Desk Briefing Markdown export for your team',
+      `${PLAN_CONFIG.Team.monthlyAnalyses.toLocaleString()} chart reads/mo · ${PLAN_CONFIG.Team.monthlyMessages.toLocaleString()} messages/mo`,
     ],
   },
 ];
@@ -147,7 +196,7 @@ export function generatePaymentReference(): string {
 }
 
 export function generateAccessCode(plan: PaidPlanTier): string {
-  const prefix = plan === 'Standard' ? 'STD' : plan === 'Pro' ? 'PRO' : 'ULT';
+  const prefix = plan === 'Standard' ? 'STD' : plan === 'Pro' ? 'PRO' : plan === 'Team' ? 'TEAM' : 'ULT';
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const block = () => {
     const bytes = new Uint8Array(4);
@@ -223,7 +272,7 @@ Prepared: December 2026
 
 Key Goals:
 1. Keep onboarding effortless for everyday friends and first-time AI users — no installations, no API keys, no technical jargon.
-2. Offer three straightforward Venmo (@Brivs44) membership plans: Standard ($5/mo), Pro ($15/mo), and Ultimate ($35/mo).
+2. Offer straightforward Venmo (@Brivs44) membership plans: Standard ($10/mo), Pro ($25/mo), Ultimate ($50/mo), and Team Annual ($250/yr).
 3. Give buyers an Instant 24h Access Pass on first Venmo request so nobody waits all day.
 
 Open Questions:
@@ -277,6 +326,7 @@ export function computeAdminRevenueSummary(
     Standard: 0,
     Pro: 0,
     Ultimate: 0,
+    Team: 0,
   };
 
   let paidUsers = 0;
@@ -293,7 +343,7 @@ export function computeAdminRevenueSummary(
     if (m.subscriptionStatus === 'active' && normalized !== 'Free') {
       paidUsers += 1;
       counts[normalized] += 1;
-      mrrUsd += getPlanDefinition(normalized).priceUsd;
+      mrrUsd += getPlanMonthlyMrrUsd(normalized);
     } else if (m.subscriptionStatus === 'pending' && normalized !== 'Free') {
       pendingPassUsers += 1;
       counts.Free += 1;
@@ -319,7 +369,7 @@ export function computeAdminRevenueSummary(
     paidUsers,
     pendingPassUsers,
     freeUsers: counts.Free,
-    mrrUsd,
+    mrrUsd: Math.round(mrrUsd * 100) / 100,
     pendingPipelineUsd,
     approvedRevenueUsd,
     conversionRatePct,
@@ -327,6 +377,7 @@ export function computeAdminRevenueSummary(
     totalAnalyses,
     avgMessagesPerUser,
     tierBreakdown: [
+      { tier: 'Team', count: counts.Team, revenueUsd: Math.round(counts.Team * getPlanMonthlyMrrUsd('Team') * 100) / 100 },
       { tier: 'Ultimate', count: counts.Ultimate, revenueUsd: counts.Ultimate * getPlanDefinition('Ultimate').priceUsd },
       { tier: 'Pro', count: counts.Pro, revenueUsd: counts.Pro * getPlanDefinition('Pro').priceUsd },
       { tier: 'Standard', count: counts.Standard, revenueUsd: counts.Standard * getPlanDefinition('Standard').priceUsd },

@@ -24,6 +24,7 @@ export interface SubscriptionRecord {
   stripeSubscriptionId?: string;
   plan: 'Free' | PaidPlanTier;
   status: 'trial' | 'active' | 'past_due' | 'canceled' | 'unpaid';
+  currentPeriodEnd?: string;
   updatedAt: string;
 }
 
@@ -47,13 +48,20 @@ export function getStripeConfigStatus(): StripeConfigStatus {
     ? 'test'
     : 'unconfigured';
   return {
-    configured: Boolean(secret && (process.env.STRIPE_PRICE_STANDARD || process.env.STRIPE_PRICE_PRO || process.env.STRIPE_PRICE_ULTIMATE)),
+    configured: Boolean(
+      secret &&
+        (process.env.STRIPE_PRICE_STANDARD ||
+          process.env.STRIPE_PRICE_PRO ||
+          process.env.STRIPE_PRICE_ULTIMATE ||
+          process.env.STRIPE_PRICE_TEAM)
+    ),
     mode,
     webhookConfigured: Boolean(webhook),
     pricesConfigured: {
       Standard: Boolean(process.env.STRIPE_PRICE_STANDARD?.trim()),
       Pro: Boolean(process.env.STRIPE_PRICE_PRO?.trim()),
       Ultimate: Boolean(process.env.STRIPE_PRICE_ULTIMATE?.trim()),
+      Team: Boolean(process.env.STRIPE_PRICE_TEAM?.trim()),
     },
   };
 }
@@ -64,6 +72,8 @@ export function getStripePriceId(plan: PaidPlanTier): string | null {
       ? 'STRIPE_PRICE_STANDARD'
       : plan === 'Pro'
       ? 'STRIPE_PRICE_PRO'
+      : plan === 'Team'
+      ? 'STRIPE_PRICE_TEAM'
       : 'STRIPE_PRICE_ULTIMATE';
   const val = process.env[envKey]?.trim();
   return val || null;
@@ -74,6 +84,7 @@ export function mapStripePriceToPlan(priceId: string | undefined): PaidPlanTier 
   if (priceId === process.env.STRIPE_PRICE_STANDARD?.trim()) return 'Standard';
   if (priceId === process.env.STRIPE_PRICE_PRO?.trim()) return 'Pro';
   if (priceId === process.env.STRIPE_PRICE_ULTIMATE?.trim()) return 'Ultimate';
+  if (priceId === process.env.STRIPE_PRICE_TEAM?.trim()) return 'Team';
   return null;
 }
 
@@ -384,6 +395,7 @@ export async function fetchStripeSubscriptionForUser(params: {
         data?: Array<{
           id?: string;
           status?: string;
+          current_period_end?: number;
           metadata?: { uid?: string; plan?: string };
           items?: { data?: Array<{ price?: { id?: string } }> };
         }>;
@@ -396,7 +408,7 @@ export async function fetchStripeSubscriptionForUser(params: {
       const priceId = activeSub.items?.data?.[0]?.price?.id;
       const metaPlan = activeSub.metadata?.plan;
       const plan: 'Free' | PaidPlanTier =
-        metaPlan === 'Standard' || metaPlan === 'Pro' || metaPlan === 'Ultimate'
+        metaPlan === 'Standard' || metaPlan === 'Pro' || metaPlan === 'Ultimate' || metaPlan === 'Team'
           ? metaPlan
           : mapStripePriceToPlan(priceId) || 'Free';
       const rawStatus = String(activeSub.status || 'canceled');
@@ -416,6 +428,10 @@ export async function fetchStripeSubscriptionForUser(params: {
         stripeSubscriptionId: activeSub.id,
         plan: status === 'active' ? plan : 'Free',
         status,
+        currentPeriodEnd:
+          typeof activeSub.current_period_end === 'number'
+            ? new Date(activeSub.current_period_end * 1000).toISOString()
+            : undefined,
         updatedAt: new Date().toISOString(),
       };
     }

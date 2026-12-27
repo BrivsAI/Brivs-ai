@@ -39,15 +39,16 @@ service cloud.firestore {
         'uid', 'displayName', 'email', 'plan', 'theme', 'messagesUsed', 'analysesUsed', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'displayName', 'email', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'redeemedCodeId', 'pendingRequestId', 'createdAt', 'updatedAt'
+        'uid', 'displayName', 'email', 'plan', 'subscriptionStatus', 'renewsAt', 'theme', 'messagesUsed', 'analysesUsed', 'redeemedCodeId', 'pendingRequestId', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
       && data.uid == userId
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
       && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
-      && data.plan in ['Free', 'Standard', 'Starter', 'Pro', 'Ultimate']
+      && data.plan in ['Free', 'Standard', 'Starter', 'Pro', 'Ultimate', 'Team']
       && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['trial', 'active', 'pending'])
-      && data.theme in ['light', 'dark']
+      && (!('renewsAt' in data) || (data.renewsAt is string && data.renewsAt.size() <= 40))
+      && data.theme in ['light', 'dark', 'oled']
       && data.messagesUsed is int && data.messagesUsed >= 0 && data.messagesUsed <= 1000000
       && data.analysesUsed is int && data.analysesUsed >= 0 && data.analysesUsed <= 1000000
       && (!('redeemedCodeId' in data) || (data.redeemedCodeId is string && data.redeemedCodeId.size() <= 128))
@@ -64,7 +65,7 @@ service cloud.firestore {
         'codeHint', 'plan', 'source', 'status', 'createdBy', 'redeemedBy', 'redeemedEmail', 'createdAt', 'updatedAt'
       ])
       && data.codeHint is string && data.codeHint.size() >= 1 && data.codeHint.size() <= 32
-      && data.plan in ['Standard', 'Starter', 'Pro', 'Ultimate']
+      && data.plan in ['Standard', 'Starter', 'Pro', 'Ultimate', 'Team']
       && data.source in ['venmo', 'fourthwall', 'gift']
       && data.status in ['active', 'redeemed', 'revoked']
       && isValidId(data.createdBy)
@@ -84,7 +85,7 @@ service cloud.firestore {
       && isValidId(data.ownerId)
       && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
       && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
-      && data.plan in ['Standard', 'Starter', 'Pro', 'Ultimate']
+      && data.plan in ['Standard', 'Starter', 'Pro', 'Ultimate', 'Team']
       && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 500
       && data.paymentMethod in ['venmo']
       && data.venmoHandle is string && data.venmoHandle.size() >= 2 && data.venmoHandle.size() <= 64
@@ -240,7 +241,7 @@ service cloud.firestore {
           (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'plan', 'subscriptionStatus', 'theme', 'messagesUsed', 'analysesUsed', 'pendingRequestId', 'updatedAt'
+              'displayName', 'plan', 'subscriptionStatus', 'renewsAt', 'theme', 'messagesUsed', 'analysesUsed', 'pendingRequestId', 'updatedAt'
             ])
           )
           || (
@@ -277,7 +278,7 @@ service cloud.firestore {
             && isValidId(incoming().pendingRequestId)
             && 'subscriptionStatus' in incoming()
             && incoming().subscriptionStatus == 'pending'
-            && incoming().plan in ['Standard', 'Starter', 'Pro', 'Ultimate']
+            && incoming().plan in ['Standard', 'Starter', 'Pro', 'Ultimate', 'Team']
             && existsAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId))
             && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId)).data.ownerId == request.auth.uid
             && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().pendingRequestId)).data.status == 'pending'

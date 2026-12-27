@@ -20,15 +20,19 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Free", "Standard", "Starter", "Pro", "Ultimate"]
+          "enum": ["Free", "Standard", "Starter", "Pro", "Ultimate", "Team"]
         },
         "subscriptionStatus": {
           "type": "string",
           "enum": ["trial", "active", "pending"]
         },
+        "renewsAt": {
+          "type": "string",
+          "maxLength": 40
+        },
         "theme": {
           "type": "string",
-          "enum": ["light", "dark"]
+          "enum": ["light", "dark", "oled"]
         },
         "messagesUsed": {
           "type": "integer"
@@ -67,7 +71,7 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Standard", "Starter", "Pro", "Ultimate"]
+          "enum": ["Standard", "Starter", "Pro", "Ultimate", "Team"]
         },
         "source": {
           "type": "string",
@@ -122,7 +126,7 @@
         },
         "plan": {
           "type": "string",
-          "enum": ["Standard", "Starter", "Pro", "Ultimate"]
+          "enum": ["Standard", "Starter", "Pro", "Ultimate", "Team"]
         },
         "amountUsd": {
           "type": "number"

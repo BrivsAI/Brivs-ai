@@ -19,6 +19,7 @@ import {
   Search,
   Send,
   Share2,
+  ShieldAlert,
   SlidersHorizontal,
   Smartphone,
   TrendingUp,
@@ -68,6 +69,13 @@ import { UpgradePrompt } from './UpgradePrompt';
 import { getPlanConfig, nextUpgradeTier, normalizePlanKey, type PaidPlanTier } from '../../shared/plans';
 import { SAMPLE_DEMO_ANALYSIS, SAMPLE_DEMO_SYMBOL } from '../data/sampleAnalysis';
 import { downloadAnalysisShareCard, extractHighlightsFromMarkdown } from '../utils/shareAnalysisCard';
+import {
+  compareAnalysisSnapshots,
+  loadAnalysisSnapshots,
+  saveAnalysisSnapshot,
+  type AnalysisDiffResult,
+} from '../utils/analysisDiff';
+import { buildChallengeCounterArgument, computePreviousDayLevels } from '../utils/chartLevels';
 
 interface SearchResult {
   symbol: string;
@@ -80,6 +88,7 @@ interface WatchlistQuote {
   symbol: string;
   price: number | null;
   dayChangePct: number | null;
+  sparkline?: number[];
   ok: boolean;
 }
 
@@ -92,8 +101,45 @@ interface AiMessage {
   cached?: boolean;
   fallbackReason?: string;
   latencyMs?: number;
+  diff?: AnalysisDiffResult;
+  isChallenge?: boolean;
   presetUsed?: AiPreset;
   questionUsed?: string;
+}
+
+function MiniSparkline({ values, positive }: { values: number[]; positive: boolean }) {
+  if (!values || values.length < 2) {
+    return (
+      <div className="h-6 w-full flex items-center">
+        <div className="w-full h-px bg-slate-200 dark:bg-slate-700" />
+      </div>
+    );
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(0.0001, max - min);
+  const w = 96;
+  const h = 24;
+  const pts = values
+    .map((v, idx) => {
+      const x = (idx / (values.length - 1)) * w;
+      const y = h - 2 - ((v - min) / span) * (h - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const stroke = positive ? '#10b981' : '#ef4444';
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-6 overflow-visible" aria-hidden="true">
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={pts}
+      />
+    </svg>
+  );
 }
 
 type AiPreset = 'explain_move' | 'compare_timeframes' | 'summarize_trend' | 'key_levels' | 'custom';
@@ -107,7 +153,7 @@ interface MarketTerminalProps {
 
 export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, onOpenTrackRecord }: MarketTerminalProps) {
   const { theme, incrementUsage, plan, serverTier, isAdmin, user, analysesUsed, setActiveView, logAnalysisCall } = useWorkspace();
-  const isDark = theme === 'dark';
+  const isDark = theme === 'dark' || theme === 'oled';
   const planKey = isAdmin ? 'Admin' : normalizePlanKey(serverTier !== 'Guest' ? serverTier : plan);
   const planCfg = getPlanConfig(planKey);
 
@@ -134,9 +180,12 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
   );
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('cursor');
 
-  const [aiPanelOpen, setAiPanelOpen] = useState<boolean>(initial.aiPanelOpen);
+  const [aiPanelOpen, setAiPanelOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 1024 ? false : initial.aiPanelOpen
+  );
   const [watchlistOpen, setWatchlistOpen] = useState<boolean>(initial.watchlistOpen);
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
+  const [showPrevDayLevels, setShowPrevDayLevels] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileLandscape, setMobileLandscape] = useState(false);
   const [saveStamp, setSaveStamp] = useState<string>('Saved locally');
@@ -190,6 +239,36 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
     [drawingsBySymbol, activeSymbol]
   );
 
+  const prevDayLevels = useMemo(() => computePreviousDayLevels(candles), [candles]);
+
+  const canvasDrawings = useMemo<ChartDrawing[]>(() => {
+    if (!showPrevDayLevels || !prevDayLevels) return activeDrawings;
+    const autoLines: ChartDrawing[] = [
+      {
+        id: '__pdh__',
+        type: 'hline',
+        price: prevDayLevels.pdh,
+        label: `PDH $${prevDayLevels.pdh.toFixed(2)}`,
+        color: '#2563eb',
+      },
+      {
+        id: '__pdc__',
+        type: 'hline',
+        price: prevDayLevels.pdc,
+        label: `PDC $${prevDayLevels.pdc.toFixed(2)}`,
+        color: '#64748b',
+      },
+      {
+        id: '__pdl__',
+        type: 'hline',
+        price: prevDayLevels.pdl,
+        label: `PDL $${prevDayLevels.pdl.toFixed(2)}`,
+        color: '#dc2626',
+      },
+    ];
+    return [...autoLines, ...activeDrawings];
+  }, [activeDrawings, prevDayLevels, showPrevDayLevels]);
+
   const computedSeries = useMemo(
     () => computeChartSeries(candles, indicators),
     [candles, indicators]
@@ -209,12 +288,15 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
       chartStyle,
       indicators,
       drawingsBySymbol,
-      aiPanelOpen,
+      aiPanelOpen:
+        typeof window !== 'undefined' && window.innerWidth < 1024
+          ? initial.aiPanelOpen
+          : aiPanelOpen,
       watchlistOpen,
     });
     const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setSaveStamp(`Saved ${t}`);
-  }, [watchlist, activeSymbol, timeframeId, chartStyle, indicators, drawingsBySymbol, aiPanelOpen, watchlistOpen]);
+  }, [watchlist, activeSymbol, timeframeId, chartStyle, indicators, drawingsBySymbol, aiPanelOpen, watchlistOpen, initial.aiPanelOpen]);
 
   // Fetch OHLCV chart data (supports silent background live ticks preserving zoom/pan)
   const fetchChartData = useCallback(
@@ -387,7 +469,13 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
     try {
       const res = await fetch(`/api/market/scanner?symbols=${encodeURIComponent(syms.join(','))}`);
       const data = (await res.json()) as {
-        rows?: Array<{ symbol: string; price: number | null; dayChangePct: number | null; ok: boolean }>;
+        rows?: Array<{
+          symbol: string;
+          price: number | null;
+          dayChangePct: number | null;
+          sparkline?: number[];
+          ok: boolean;
+        }>;
       };
       if (res.ok && Array.isArray(data.rows)) {
         const next: Record<string, WatchlistQuote> = {};
@@ -396,6 +484,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
             symbol: r.symbol,
             price: r.price,
             dayChangePct: r.dayChangePct,
+            sparkline: Array.isArray(r.sparkline) ? r.sparkline : undefined,
             ok: r.ok,
           };
         });
@@ -821,6 +910,25 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
 
       if (data.usage) setQuotaInfo(data.usage);
 
+      let analysisDiff: AnalysisDiffResult | undefined;
+      if (data.structured) {
+        const lastPrice =
+          candles.length > 0 ? candles[candles.length - 1].close : liveMeta?.price ?? 0;
+        const snapshots = loadAnalysisSnapshots();
+        const prevSnap = snapshots[symKey] ?? null;
+        const nextSnap = {
+          symbol: symKey,
+          timeframe: activePreset.label,
+          bias: data.structured.bias,
+          confidence: data.structured.confidence.level,
+          price: lastPrice,
+          levels: data.structured.keyLevels.map((l) => l.price),
+          timestamp: new Date().toISOString(),
+        };
+        analysisDiff = compareAnalysisSnapshots(prevSnap, nextSnap);
+        saveAnalysisSnapshot(nextSnap);
+      }
+
       setAiMessagesBySymbol((prev) => ({
         ...prev,
         [symKey]: [
@@ -833,6 +941,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
             cached: data.cached,
             fallbackReason: data.fallbackReason,
             latencyMs: data.latencyMs,
+            diff: analysisDiff,
             presetUsed: preset,
             questionUsed: customQuestion,
             meta: `${payload.dateRange.barCount} bars · ${activePreset.label}${data.cached ? ' · cached' : ''}`,
@@ -877,8 +986,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && /abort/i.test(err.message));
       const reason = isAbort
-        ? 'AI analysis was slow, showing the quantitative readout.'
-        : 'AI service unavailable right now, showing the quantitative readout.';
+        ? 'That chart read timed out before the AI finished — showing live quantitative readings instead. No quota was wasted; press Retry anytime.'
+        : 'AI service is temporarily unavailable — showing live quantitative readings instead.';
       const fallback = buildLocalChartFallbackAnalysis({
         symbol: activeSymbol,
         timeframeLabel: activePreset.label,
@@ -946,6 +1055,50 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
       sourceLabel: 'AI Chart Analysis',
       date: new Date(),
     });
+  };
+
+  const handleChallengeIdea = (overrideBias?: 'bullish' | 'bearish' | 'neutral', ideaText?: string) => {
+    const symKey = activeSymbol.toUpperCase();
+    const lastPrice =
+      candles.length > 0 ? candles[candles.length - 1].close : liveMeta?.price ?? 0;
+    const lastStructured = [...(aiMessagesBySymbol[symKey] ?? [])]
+      .reverse()
+      .find((m) => m.structured)?.structured;
+    const rsiArr = computedSeries.rsi;
+    const latestRsi = rsiArr.length > 0 ? rsiArr[rsiArr.length - 1] : null;
+    const targetBias = overrideBias ?? lastStructured?.bias ?? (liveMeta && liveMeta.changePct < 0 ? 'bearish' : 'bullish');
+    const res = buildChallengeCounterArgument({
+      symbol: symKey,
+      bias: targetBias,
+      price: lastPrice,
+      rsi14: latestRsi,
+      pdh: prevDayLevels?.pdh ?? null,
+      pdl: prevDayLevels?.pdl ?? null,
+      ideaText,
+    });
+    const md = [
+      `### ${res.headline}`,
+      '',
+      ...res.counterPoints.map((pt) => `- ${pt}`),
+      '',
+      `**Trap scenario:** ${res.trapScenario}`,
+      '',
+      `**Risk check:** ${res.riskCheck}`,
+    ].join('\n');
+    setAiPanelOpen(true);
+    setAiMessagesBySymbol((prev) => ({
+      ...prev,
+      [symKey]: [
+        ...(prev[symKey] ?? []),
+        {
+          id: `chal_${Date.now()}`,
+          role: 'assistant',
+          content: md,
+          isChallenge: true,
+          meta: `Counter-argument (${res.opposingSide} view) · 0 AI calls`,
+        },
+      ],
+    }));
   };
 
   // Auto-run Explain this move once when entered via ?start=spy
@@ -1546,6 +1699,20 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setShowPrevDayLevels((v) => !v)}
+            aria-pressed={showPrevDayLevels}
+            title="Auto-mark Previous Day High (PDH), Low (PDL), and Close (PDC)"
+            className={`px-2 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              showPrevDayLevels
+                ? 'border-blue-500/60 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            PDH/PDL
+          </button>
+
           {activeDrawings.length > 0 && (
             <div className="inline-flex items-center gap-1">
               <button
@@ -1950,7 +2117,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
               viewport={viewport}
               onViewportChange={setViewport}
               drawingTool={drawingTool}
-              drawings={activeDrawings}
+              drawings={canvasDrawings}
               onAddDrawing={handleAddDrawing}
               onCancelDrawing={() => setDrawingTool('cursor')}
               onHoverBar={setHoveredInfo}
@@ -1961,22 +2128,66 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
             />
           </div>
 
-          {/* Mobile / Tablet Landscape Quick Watchlist Chips */}
-          <div className="lg:hidden shrink-0 flex items-center gap-1.5 overflow-x-auto px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-            {watchlist.map((sym) => (
-              <button
-                key={sym}
-                type="button"
-                onClick={() => handleSelectSymbol(sym)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium whitespace-nowrap shrink-0 ${
-                  sym === activeSymbol
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                {sym}
-              </button>
-            ))}
+          {/* Mobile / Tablet Swipeable Watchlist Mini-Charts */}
+          <div className="lg:hidden shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Swipe Watchlist
+              </span>
+              <span className="text-[10px] text-slate-400 tabular-nums">
+                {watchlist.length} symbols
+              </span>
+            </div>
+            <div className="flex items-stretch gap-2 overflow-x-auto snap-x snap-mandatory pb-1">
+              {watchlist.map((sym) => {
+                const key = sym.toUpperCase();
+                const q = watchlistQuotes[key];
+                const isActive = sym === activeSymbol;
+                const pct = q?.dayChangePct ?? (isActive && liveMeta ? liveMeta.changePct : null);
+                const price = q?.price ?? (isActive && liveMeta ? liveMeta.price : null);
+                const spark =
+                  q?.sparkline && q.sparkline.length >= 2
+                    ? q.sparkline
+                    : isActive && candles.length >= 2
+                    ? candles.slice(-18).map((c) => c.close)
+                    : [];
+                const positive = (pct ?? 0) >= 0;
+                return (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => handleSelectSymbol(sym)}
+                    className={`snap-start shrink-0 w-32 rounded-xl border p-2.5 text-left transition-colors ${
+                      isActive
+                        ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {sym}
+                      </span>
+                      {pct !== null && (
+                        <span
+                          className={`text-[10px] font-medium tabular-nums ${
+                            positive ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {positive ? '+' : ''}
+                          {pct.toFixed(2)}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1">
+                      <MiniSparkline values={spark} positive={positive} />
+                    </div>
+                    <div className="mt-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {price !== null ? formatAssetPrice(price, sym) : '—'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -2051,15 +2262,27 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                   Identify key levels
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={handlePlotAutoLevels}
-                disabled={candles.length < 7}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors disabled:opacity-50"
-              >
-                <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Plot Auto Support / Resistance Levels</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={handlePlotAutoLevels}
+                  disabled={candles.length < 7}
+                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors disabled:opacity-50"
+                >
+                  <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Auto S/R</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChallengeIdea()}
+                  disabled={candles.length < 2}
+                  title="Argue the opposite side of your trade idea"
+                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors disabled:opacity-50"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Challenge idea</span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => (onOpenTrackRecord ? onOpenTrackRecord() : onSwitchTab?.('trackrecord'))}
@@ -2134,6 +2357,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                         cached={m.cached}
                         fallbackReason={m.fallbackReason}
                         latencyMs={m.latencyMs}
+                        diff={m.diff}
+                        onChallenge={() => handleChallengeIdea(m.structured?.bias, m.structured?.summary)}
                         retryDisabled={isAiBusy}
                         onRetry={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
                       />
@@ -2191,7 +2416,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                     onClick={() => setActiveView('copilot')}
                     className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
                   >
-                    Ask Screen Copilot
+                    Ask Live Lens
                   </button>
                   <button
                     type="button"
@@ -2293,6 +2518,15 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                   {label}
                 </button>
               ))}
+              <button
+                type="button"
+                disabled={candles.length < 2}
+                onClick={() => handleChallengeIdea()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Challenge</span>
+              </button>
             </div>
             <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
               {limitPrompt && (
@@ -2331,6 +2565,8 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                         cached={m.cached}
                         fallbackReason={m.fallbackReason}
                         latencyMs={m.latencyMs}
+                        diff={m.diff}
+                        onChallenge={() => handleChallengeIdea(m.structured?.bias, m.structured?.summary)}
                         retryDisabled={isAiBusy}
                         onRetry={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
                       />

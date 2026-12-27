@@ -20,7 +20,9 @@ import {
   ADMIN_EMAIL,
   buildFeedbackMailto,
   buildVenmoPayUrl,
+  daysUntilRenewal,
   FEEDBACK_EMAIL,
+  formatRenewalDate,
   generatePaymentReference,
   getPlanDefinition,
   PLAN_CATALOG,
@@ -35,12 +37,15 @@ export function PlansWorkspace() {
   const {
     plan,
     subscriptionStatus,
+    renewalDate,
+    billingCycle,
     hasProvisionalPassActive,
     messagesUsed,
     analysesUsed,
     user,
     isAdmin,
     setActiveView,
+    setPendingTradingTab,
     setBackupOpen,
     signIn,
     signOut,
@@ -263,7 +268,7 @@ export function PlansWorkspace() {
       const alertDone = result.notifiedChannels.length > 0;
       const receiptMailto = buildFeedbackMailto(
         `BRIVS AI Venmo Payment (${checkoutPlan}) · ${submittedRef}`,
-        `Plan: ${checkoutPlan} ($${selectedCheckoutDef.priceUsd}/mo)\nVenmo Handle: ${submittedHandle}\nReference: ${submittedRef}\nAccount Email: ${user?.email || ''}`
+        `Plan: ${checkoutPlan} ($${selectedCheckoutDef.priceUsd}${selectedCheckoutDef.tier === 'Team' ? '/yr' : '/mo'})\nVenmo Handle: ${submittedHandle}\nReference: ${submittedRef}\nAccount Email: ${user?.email || ''}`
       );
       setVenmoMessage({
         type: 'ok',
@@ -374,23 +379,56 @@ export function PlansWorkspace() {
         <div className="md:col-span-7 bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Current Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier})
+              Current Plan &amp; Allowance ({isAdmin ? 'Creator Admin' : currentDef.tier === 'Team' ? 'Team Annual' : currentDef.tier})
             </h2>
             <span
               className={`text-xs whitespace-nowrap ${
-                hasProvisionalPassActive || isAdmin
+                hasProvisionalPassActive || isAdmin || subscriptionStatus === 'active'
                   ? 'text-blue-600 dark:text-blue-400 font-medium'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               {isAdmin
-                ? 'All Pro & Ultimate features unlocked'
+                ? 'All Pro, Ultimate & Team features unlocked'
                 : subscriptionStatus === 'active'
-                ? 'Active membership'
+                ? `Active · ${billingCycle === 'annual' ? 'Annual' : 'Monthly'}`
                 : hasProvisionalPassActive
                 ? '24h Instant Pass Active · awaiting @Brivs44 check'
                 : 'Free trial limit'}
             </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-950/60 p-3 text-xs">
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Current Plan</p>
+              <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                {isAdmin ? 'Creator Admin' : currentDef.tier === 'Team' ? 'Team Annual ($250/yr)' : currentDef.tier}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Next Renewal Date</p>
+              <p className="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                {isAdmin
+                  ? 'No expiry'
+                  : subscriptionStatus === 'active' && renewalDate
+                  ? formatRenewalDate(renewalDate)
+                  : hasProvisionalPassActive
+                  ? '24h temp pass'
+                  : 'Free tier · none'}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Time Remaining</p>
+              <p className="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                {isAdmin
+                  ? 'Unlimited'
+                  : subscriptionStatus === 'active' && renewalDate
+                  ? `${daysUntilRenewal(renewalDate) ?? 0} days left`
+                  : billingCycle === 'annual'
+                  ? 'Annual cycle'
+                  : 'Upgrade anytime'}
+              </p>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -429,8 +467,8 @@ export function PlansWorkspace() {
         </div>
       </div>
 
-      {/* 3 Paid Membership Tiers */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 4 Paid Membership Tiers */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {PLAN_CATALOG.map((item) => {
           const isCurrent = item.tier === plan && subscriptionStatus === 'active';
           const isProvisionalCurrent = item.tier === plan && hasProvisionalPassActive;
@@ -497,8 +535,24 @@ export function PlansWorkspace() {
                   >
                     <CreditCard className="w-4 h-4" aria-hidden="true" />
                     <span>
-                      {stripeBusyPlan === item.tier ? 'Redirecting…' : `Pay ${item.priceLabel}/mo with Card`}
+                      {stripeBusyPlan === item.tier
+                        ? 'Redirecting…'
+                        : item.tier === 'Team'
+                        ? `Pay ${item.priceLabel}/yr with Card`
+                        : `Pay ${item.priceLabel}/mo with Card`}
                     </span>
+                  </button>
+                )}
+                {item.tier === 'Team' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingTradingTab('team');
+                      setActiveView('trading');
+                    }}
+                    className="w-full py-2 px-4 rounded-lg border border-blue-200 dark:border-blue-900 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30"
+                  >
+                    Preview Team Hub →
                   </button>
                 )}
                 {stripeStatus?.configured && isCurrent && (
@@ -558,23 +612,25 @@ export function PlansWorkspace() {
               <tr className="border-b border-slate-100 dark:border-slate-800/80 text-slate-500 dark:text-slate-400">
                 <th className="py-3 px-6 font-medium">Capability</th>
                 <th className="py-3 px-3 font-medium text-center">Free ($0)</th>
-                <th className="py-3 px-3 font-medium text-center">Standard ($5)</th>
-                <th className="py-3 px-3 font-semibold text-center text-blue-600 dark:text-blue-400">Pro ($15)</th>
-                <th className="py-3 px-4 font-medium text-center">Ultimate ($35)</th>
+                <th className="py-3 px-3 font-medium text-center">Standard ($10)</th>
+                <th className="py-3 px-3 font-semibold text-center text-blue-600 dark:text-blue-400">Pro ($25)</th>
+                <th className="py-3 px-3 font-medium text-center">Ultimate ($50)</th>
+                <th className="py-3 px-4 font-semibold text-center text-slate-900 dark:text-slate-100">Team ($250/yr)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-slate-700 dark:text-slate-300">
               {[
-                { label: 'AI Chart Analyses / month', values: ['5', '40', '200', '1,000'] },
-                { label: 'Chat Messages / month', values: ['12', '250', '1,200', '5,000'] },
-                { label: 'Model Routing Tier', values: ['Fast capped', 'Paid fast', 'Deep reasoning', 'Priority strongest'] },
-                { label: 'Live Chart, Scanner & Backtest Lab', values: [true, true, true, true] },
-                { label: 'Local Auto-Save & JSON Backup', values: [true, true, true, true] },
-                { label: 'Cloud Sync Across Devices', values: [true, true, true, true] },
-                { label: 'Screen Copilot (Live View)', values: [false, true, true, true] },
-                { label: 'Media Studio (Images & Motion Video)', values: [false, true, true, true] },
-                { label: 'Options Payoff Lab', values: [false, false, true, true] },
-                { label: 'Monte Carlo & Risk Sim', values: [false, false, true, true] },
+                { label: 'AI Chart Analyses / month', values: ['5', '40', '200', '1,000', '1,200'] },
+                { label: 'Chat Messages / month', values: ['12', '250', '1,200', '5,000', '6,000'] },
+                { label: 'Seats Included', values: ['1', '1', '1', '1', '5 seats'] },
+                { label: 'Model Routing Tier', values: ['Fast capped', 'Paid fast', 'Deep reasoning', 'Priority strongest', 'Priority strongest'] },
+                { label: 'Live Chart, Scanner & Backtest Lab', values: [true, true, true, true, true] },
+                { label: 'Local Auto-Save & JSON Backup', values: [true, true, true, true, true] },
+                { label: 'Cloud Sync Across Devices', values: [true, true, true, true, true] },
+                { label: 'Live Lens (Screen Vision & HUD)', values: [false, true, true, true, true] },
+                { label: 'Media Studio (Images & Motion Video)', values: [false, true, true, true, true] },
+                { label: 'Options Payoff Lab & Monte Carlo', values: [false, false, true, true, true] },
+                { label: 'Team Hub (Shared Playbook & Briefings)', values: [false, false, false, false, true] },
               ].map((row) => (
                 <tr key={row.label} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
                   <td className="py-3 px-6 font-medium text-slate-800 dark:text-slate-200">
@@ -616,7 +672,7 @@ export function PlansWorkspace() {
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-blue-600" aria-hidden="true" />
                 <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                  Express Venmo Checkout · {selectedCheckoutDef.tier} ({selectedCheckoutDef.priceLabel}/mo)
+                  Express Venmo Checkout · {selectedCheckoutDef.tier} ({selectedCheckoutDef.priceLabel}{selectedCheckoutDef.tier === 'Team' ? '/yr' : '/mo'})
                 </h2>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-400">

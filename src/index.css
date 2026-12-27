@@ -1,11 +1,12 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, .oled, .oled *));
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-display: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --accent: #2563eb;
   }
 
   html {
@@ -18,13 +19,57 @@
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: var(--font-display);
+    font-family: var(--font-sans);
+    letter-spacing: -0.02em;
   }
 
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* True OLED Black theme overrides */
+html.oled,
+html.oled body {
+  background-color: #000000 !important;
+  color: #f4f4f5 !important;
+}
+
+html.oled .dark\:bg-\[\#0B0F17\],
+html.oled .dark\:bg-\[\#0E131D\],
+html.oled .dark\:bg-slate-950,
+html.oled .dark\:bg-slate-950\/70,
+html.oled .dark\:bg-slate-950\/60,
+html.oled .dark\:bg-slate-950\/50,
+html.oled .dark\:bg-slate-950\/40 {
+  background-color: #000000 !important;
+}
+
+html.oled .dark\:bg-slate-900,
+html.oled .dark\:bg-slate-900\/90,
+html.oled .dark\:bg-slate-900\/80,
+html.oled .dark\:bg-slate-900\/60,
+html.oled .dark\:bg-slate-900\/50 {
+  background-color: #09090b !important;
+}
+
+html.oled .dark\:bg-slate-800,
+html.oled .dark\:bg-slate-800\/70,
+html.oled .dark\:bg-slate-800\/50 {
+  background-color: #141417 !important;
+}
+
+html.oled .dark\:border-slate-800,
+html.oled .dark\:border-slate-800\/80,
+html.oled .dark\:border-slate-700 {
+  border-color: #1f1f23 !important;
+}
+
+html.oled aside,
+html.oled header {
+  background-color: #000000 !important;
+  border-color: #18181b !important;
 }
 
 .tabular-nums {

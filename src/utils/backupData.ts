@@ -12,12 +12,13 @@ export interface BrivsBackupPayload {
   format: 'brivs-ai-backup';
   version: 1;
   exportedAt: string;
-  theme: 'light' | 'dark';
+  theme: 'light' | 'dark' | 'oled';
   personalProfile: PersonalAiProfile;
   conversations: ConversationThread[];
   workflows: WorkflowItem[];
   trades: PaperTradeRecord[];
   projects: SavedArtifactItem[];
+  localExtras?: Record<string, string>;
 }
 
 export interface BackupSummary {
@@ -47,18 +48,20 @@ function safeNum(value: unknown, fallback = 0): number {
 }
 
 export function buildBackupPayload(input: {
-  theme: 'light' | 'dark';
+  theme: 'light' | 'dark' | 'oled';
   personalProfile: PersonalAiProfile;
   conversations: ConversationThread[];
   workflows: WorkflowItem[];
   trades: PaperTradeRecord[];
   projects: SavedArtifactItem[];
+  localExtras?: Record<string, string>;
 }): BrivsBackupPayload {
   return {
     format: 'brivs-ai-backup',
     version: 1,
     exportedAt: new Date().toISOString(),
-    theme: input.theme === 'dark' ? 'dark' : 'light',
+    theme: input.theme === 'oled' ? 'oled' : input.theme === 'dark' ? 'dark' : 'light',
+    ...(input.localExtras ? { localExtras: input.localExtras } : {}),
     personalProfile: {
       replyStyle: VALID_STYLES.includes(input.personalProfile.replyStyle)
         ? input.personalProfile.replyStyle
@@ -230,11 +233,26 @@ export function parseBackupJson(rawJson: string): {
     ? (obj.personalProfile as Record<string, unknown>)
     : {};
 
+  const rawExtras =
+    obj.localExtras && typeof obj.localExtras === 'object' && !Array.isArray(obj.localExtras)
+      ? (obj.localExtras as Record<string, unknown>)
+      : null;
+  const localExtras: Record<string, string> | undefined = rawExtras
+    ? Object.fromEntries(
+        Object.entries(rawExtras)
+          .filter((entry): entry is [string, string] => {
+            const [k, v] = entry;
+            return k.startsWith('brivs_') && typeof v === 'string' && v.length < 500_000;
+          })
+          .slice(0, 12)
+      )
+    : undefined;
+
   const payload: BrivsBackupPayload = {
     format: 'brivs-ai-backup',
     version: 1,
     exportedAt: safeStr(obj.exportedAt, 64) || new Date().toISOString(),
-    theme: obj.theme === 'dark' ? 'dark' : 'light',
+    theme: obj.theme === 'oled' ? 'oled' : obj.theme === 'dark' ? 'dark' : 'light',
     personalProfile: {
       replyStyle: VALID_STYLES.includes(rawProfile.replyStyle as ReplyStyleOption)
         ? (rawProfile.replyStyle as ReplyStyleOption)
@@ -245,6 +263,7 @@ export function parseBackupJson(rawJson: string): {
     workflows,
     trades,
     projects,
+    ...(localExtras ? { localExtras } : {}),
   };
 
   return {
