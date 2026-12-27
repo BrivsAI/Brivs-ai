@@ -1,5 +1,6 @@
-import React from 'react';
-import { RefreshCw } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, RefreshCw, Share2 } from 'lucide-react';
+import { downloadAnalysisShareCard } from '../utils/shareAnalysisCard';
 
 export interface StructuredChartPayload {
   symbol: string;
@@ -31,6 +32,30 @@ export function StructuredChartCard({
   onRetry,
   retryDisabled,
 }: StructuredChartCardProps) {
+  const [shared, setShared] = useState(false);
+
+  const handleShare = () => {
+    downloadAnalysisShareCard({
+      symbol: data.symbol,
+      timeframe: data.timeframe,
+      title: `Chart Analyst · ${data.source === 'ai' ? 'AI Readout' : 'Quant Readout'}`,
+      bias: data.bias,
+      confidenceLabel: `${data.confidence.level} confidence`,
+      summary: data.summary,
+      highlights: data.evidence,
+      levels: data.keyLevels.slice(0, 5).map((lvl) => ({
+        label: lvl.type === 'support' ? 'Support' : 'Resistance',
+        price: `$${lvl.price.toFixed(2)}`,
+        tone: lvl.type,
+      })),
+      invalidation: data.invalidation,
+      sourceLabel: data.source === 'ai' ? 'AI Chart Analysis' : 'Quantitative Readout',
+      date: new Date(),
+    });
+    setShared(true);
+    window.setTimeout(() => setShared(false), 2200);
+  };
+
   const biasTone =
     data.bias === 'bullish'
       ? 'text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40'
@@ -60,14 +85,34 @@ export function StructuredChartCard({
       )}
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold uppercase tracking-wide ${biasTone}`}>
-          {data.bias}
-        </span>
-        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-          {data.confidence.level} conf
-          {cached ? ' · cached' : ''}
-          {!cached && latencyMs && latencyMs > 0 ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ''}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold uppercase tracking-wide ${biasTone}`}>
+            {data.bias}
+          </span>
+          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+            {data.confidence.level} conf
+            {cached ? ' · cached' : ''}
+            {!cached && latencyMs && latencyMs > 0 ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ''}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={handleShare}
+          title="Download shareable PNG image with brivsai.com, symbol, date, and disclaimer"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
+        >
+          {shared ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span className="text-emerald-700 dark:text-emerald-300">Saved</span>
+            </>
+          ) : (
+            <>
+              <Share2 className="w-3 h-3" aria-hidden="true" />
+              <span>Share</span>
+            </>
+          )}
+        </button>
       </div>
 
       <p className="text-slate-800 dark:text-slate-200">{data.summary}</p>

@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  BookOpen,
   Briefcase,
   Calculator,
   CheckSquare,
@@ -34,6 +35,7 @@ import { ChatWorkspace } from './components/ChatWorkspace';
 import { CommandPalette } from './components/CommandPalette';
 import { DataBackupModal } from './components/DataBackupModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { HelpGuideModal } from './components/HelpGuideModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PersonalizeModal } from './components/PersonalizeModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -109,6 +111,7 @@ function WorkspaceShell() {
     backupOpen,
     setBackupOpen,
     setPersonalizeOpen,
+    openHelp,
   } = useWorkspace();
 
   const [leftOpen, setLeftOpen] = useState(true);
@@ -371,14 +374,14 @@ function WorkspaceShell() {
 
         <PWAInstallButton />
 
-        <div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="px-1.5 pt-1.5 space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
           <button
             type="button"
             onClick={() => {
               setBackupOpen(true);
               setMobileLeftOpen(false);
             }}
-            className="inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+            className="w-full inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors text-left"
             title="Data backup & cloud sync"
           >
             {isSyncing || saveStatus === 'saving' ? (
@@ -400,21 +403,31 @@ function WorkspaceShell() {
                 : 'Saved locally'}
             </span>
           </button>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-3 px-1">
+            <button
+              type="button"
+              onClick={() => {
+                openHelp();
+                setMobileLeftOpen(false);
+              }}
+              className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+            >
+              Help
+            </button>
             <button
               type="button"
               onClick={() => {
                 setUpdatesOpen(true);
                 setMobileLeftOpen(false);
               }}
-              className="px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+              className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
             >
               Updates
             </button>
             <button
               type="button"
               onClick={() => selectView('legal')}
-              className="px-1 py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
+              className="py-0.5 rounded-md hover:text-slate-900 dark:hover:text-slate-200 hover:underline underline-offset-2"
             >
               Legal
             </button>
@@ -554,6 +567,18 @@ function WorkspaceShell() {
         >
           <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Personalize AI</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            openHelp();
+            setToolsOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        >
+          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Help &amp; Tool Guides</span>
         </button>
 
         <button
@@ -758,6 +783,7 @@ function WorkspaceShell() {
       )}
 
       <PersonalizeModal />
+      <HelpGuideModal />
       <DataBackupModal open={backupOpen} onClose={() => setBackupOpen(false)} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <UpdatesFeedbackModal open={updatesOpen} onClose={() => setUpdatesOpen(false)} />

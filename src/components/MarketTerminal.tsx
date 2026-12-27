@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Share2,
   SlidersHorizontal,
   Smartphone,
   TrendingUp,
@@ -65,6 +66,8 @@ import { MarkdownContent } from './MarkdownContent';
 import { StructuredChartCard, type StructuredChartPayload } from './StructuredChartCard';
 import { UpgradePrompt } from './UpgradePrompt';
 import { getPlanConfig, nextUpgradeTier, normalizePlanKey, type PaidPlanTier } from '../../shared/plans';
+import { SAMPLE_DEMO_ANALYSIS, SAMPLE_DEMO_SYMBOL } from '../data/sampleAnalysis';
+import { downloadAnalysisShareCard, extractHighlightsFromMarkdown } from '../utils/shareAnalysisCard';
 
 interface SearchResult {
   symbol: string;
@@ -903,6 +906,46 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
       window.clearTimeout(timeoutId);
       setIsAiBusy(false);
     }
+  };
+
+  const handleLoadSampleDemo = () => {
+    const symKey = activeSymbol.toUpperCase();
+    const isSpy = symKey === SAMPLE_DEMO_SYMBOL;
+    const demoData: StructuredChartPayload = isSpy
+      ? SAMPLE_DEMO_ANALYSIS
+      : {
+          ...SAMPLE_DEMO_ANALYSIS,
+          symbol: SAMPLE_DEMO_SYMBOL,
+          summary: `Sample demo preview (saved ${SAMPLE_DEMO_SYMBOL} 1D analysis — no sign-in or AI call used): ${SAMPLE_DEMO_ANALYSIS.summary}`,
+        };
+    setAiMessagesBySymbol((prev) => ({
+      ...prev,
+      [symKey]: [
+        ...(prev[symKey] ?? []),
+        {
+          id: `demo_${Date.now()}`,
+          role: 'assistant',
+          content: demoData.summary,
+          meta: 'Saved sample demo · 0 AI calls used',
+          structured: demoData,
+          cached: true,
+        },
+      ],
+    }));
+  };
+
+  const handleShareMarkdownMessage = (content: string) => {
+    const parsed = extractHighlightsFromMarkdown(content, 3);
+    downloadAnalysisShareCard({
+      symbol: activeSymbol,
+      timeframe: activePreset.label,
+      title: 'Chart Analyst Readout',
+      bias: 'neutral',
+      summary: parsed.summary,
+      highlights: parsed.highlights,
+      sourceLabel: 'AI Chart Analysis',
+      date: new Date(),
+    });
   };
 
   // Auto-run Explain this move once when entered via ?start=spy
@@ -2049,7 +2092,7 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
               )}
 
               {activeMessages.length === 0 ? (
-                <div className="py-6 px-3 text-center space-y-2">
+                <div className="py-6 px-3 text-center space-y-2.5">
                   <Activity className="w-6 h-6 mx-auto text-blue-600 dark:text-blue-400 opacity-80" aria-hidden="true" />
                   <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
                     Analyze {activeSymbol} ({activePreset.label})
@@ -2057,6 +2100,13 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                     Runs indicators server-side from your live candles and returns bias, levels, evidence, invalidation, and risks.
                   </p>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleDemo}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                  >
+                    <span>Try Sample Analysis (No Signup)</span>
+                  </button>
                 </div>
               ) : (
                 activeMessages.map((m) => (
@@ -2089,19 +2139,33 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                       />
                     ) : m.role === 'assistant' ? (
                       <div className="space-y-2">
-                        {m.fallbackReason && (
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
-                            <span>{m.fallbackReason}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          {m.fallbackReason ? (
+                            <span className="text-[11px] text-amber-700 dark:text-amber-300">{m.fallbackReason}</span>
+                          ) : (
+                            <span className="text-[10px] font-mono text-slate-400">Analysis readout</span>
+                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {m.fallbackReason && (
+                              <button
+                                type="button"
+                                disabled={isAiBusy}
+                                onClick={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
+                                className="underline text-[11px] text-amber-700 dark:text-amber-300 font-medium"
+                              >
+                                Retry
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={isAiBusy}
-                              onClick={() => void runChartAi(m.presetUsed || 'explain_move', m.questionUsed, true)}
-                              className="underline font-medium shrink-0"
+                              onClick={() => handleShareMarkdownMessage(m.content)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
                             >
-                              Retry
+                              <Share2 className="w-3 h-3" aria-hidden="true" />
+                              <span>Share</span>
                             </button>
                           </div>
-                        )}
+                        </div>
                         <MarkdownContent content={m.content} />
                       </div>
                     ) : (
@@ -2241,7 +2305,16 @@ export function MarketTerminal({ onSummaryChange, externalSymbol, onSwitchTab, o
                 />
               )}
               {activeMessages.length === 0 ? (
-                <p className="text-slate-500">Tap an action above or ask a question about {activeSymbol}.</p>
+                <div className="space-y-2 py-2">
+                  <p className="text-slate-500">Tap an action above or ask a question about {activeSymbol}.</p>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleDemo}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                  >
+                    Try Sample Analysis (No Signup)
+                  </button>
+                </div>
               ) : (
                 activeMessages.map((m) => (
                   <div

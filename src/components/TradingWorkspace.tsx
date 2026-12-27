@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  HelpCircle,
   Loader2,
   Plus,
   RefreshCw,
   Search,
+  Share2,
   Shield,
   Target,
   Trash2,
@@ -39,9 +41,13 @@ import {
 import { MarkdownContent } from './MarkdownContent';
 import { MarketTerminal } from './MarketTerminal';
 import { TrackRecordDesk } from './TrackRecordDesk';
+import { TradingViewDesk } from './TradingViewDesk';
+import { ChartReplayDesk } from './ChartReplayDesk';
+import { downloadAnalysisShareCard, extractHighlightsFromMarkdown } from '../utils/shareAnalysisCard';
 
 type TradingTab =
   | 'analyzer'
+  | 'replay'
   | 'playbook'
   | 'trackrecord'
   | 'scanner'
@@ -50,7 +56,8 @@ type TradingTab =
   | 'montecarlo'
   | 'risk'
   | 'journal'
-  | 'watchlist';
+  | 'watchlist'
+  | 'tradingview';
 
 interface ScannerRow {
   symbol: string;
@@ -633,7 +640,20 @@ function EquityCurveSvg({
 }
 
 export function TradingWorkspace() {
-  const { trades, addTrade, deleteTrade, saveArtifact, incrementUsage, isAdmin, plan, subscriptionStatus, setActiveView } = useWorkspace();
+  const {
+    trades,
+    addTrade,
+    deleteTrade,
+    saveArtifact,
+    incrementUsage,
+    isAdmin,
+    plan,
+    subscriptionStatus,
+    setActiveView,
+    openHelp,
+    pendingTradingTab,
+    setPendingTradingTab,
+  } = useWorkspace();
   const [terminalOverrideSymbol, setTerminalOverrideSymbol] = useState<string | undefined>(undefined);
 
   const hasFullSuiteEntitlement =
@@ -672,12 +692,45 @@ export function TradingWorkspace() {
     }
     if (next === 'simple') {
       setTab((prev) =>
-        prev === 'analyzer' || prev === 'scanner' || prev === 'journal' || prev === 'trackrecord'
+        prev === 'analyzer' ||
+        prev === 'replay' ||
+        prev === 'scanner' ||
+        prev === 'journal' ||
+        prev === 'trackrecord' ||
+        prev === 'tradingview'
           ? prev
           : 'analyzer'
       );
     }
   }, []);
+
+  // Jump straight to a specific trading tab when launched from Help Guide or Command Palette
+  useEffect(() => {
+    if (!pendingTradingTab) return;
+    const validTabs: TradingTab[] = [
+      'analyzer',
+      'replay',
+      'playbook',
+      'trackrecord',
+      'scanner',
+      'backtest',
+      'options',
+      'montecarlo',
+      'risk',
+      'journal',
+      'watchlist',
+      'tradingview',
+    ];
+    if (validTabs.includes(pendingTradingTab as TradingTab)) {
+      const target = pendingTradingTab as TradingTab;
+      const simpleSet: TradingTab[] = ['analyzer', 'replay', 'scanner', 'journal', 'trackrecord', 'tradingview'];
+      if (!simpleSet.includes(target)) {
+        setExperienceMode('pro');
+      }
+      setTab(target);
+    }
+    setPendingTradingTab(null);
+  }, [pendingTradingTab, setPendingTradingTab]);
 
   // Tab 1: Analyzer + Live Market Lookup + Chart Screenshot Vision
   const [summary, setSummary] = useState<MarketAnalysisSummary | null>(null);
@@ -1388,6 +1441,7 @@ export function TradingWorkspace() {
 
   const ALL_TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Terminal' },
+    { id: 'replay', label: 'Replay' },
     { id: 'playbook', label: 'Playbook' },
     { id: 'trackrecord', label: 'Track Record' },
     { id: 'scanner', label: 'Scanner' },
@@ -1397,12 +1451,15 @@ export function TradingWorkspace() {
     { id: 'risk', label: 'Risk' },
     { id: 'journal', label: 'Journal' },
     { id: 'watchlist', label: 'Watchlist' },
+    { id: 'tradingview', label: 'TradingView' },
   ];
 
   const SIMPLE_TABS: Array<{ id: TradingTab; label: string }> = [
     { id: 'analyzer', label: 'Chart & AI' },
+    { id: 'replay', label: 'Replay' },
     { id: 'scanner', label: 'Scanner' },
     { id: 'journal', label: 'Journal' },
+    { id: 'tradingview', label: 'TradingView' },
   ];
 
   const visibleTabs = experienceMode === 'simple' ? SIMPLE_TABS : ALL_TABS;
@@ -1454,9 +1511,19 @@ export function TradingWorkspace() {
           <div className="flex items-center gap-2 shrink-0">
             {experienceMode === 'simple' && (
               <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
-                3 core views · switch to Pro for 10 desks
+                5 core views · Pro adds 7 desks
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => openHelp(tab)}
+              aria-label="Open tool help guide"
+              title="How this tool works (optional)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Help</span>
+            </button>
             <div
               role="group"
               aria-label="Workspace complexity"
@@ -2244,7 +2311,7 @@ export function TradingWorkspace() {
                         {playbook.actionHeadline}
                       </h2>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <button
                         type="button"
                         onClick={handleLoadPlaybookIntoRisk}
@@ -2258,6 +2325,37 @@ export function TradingWorkspace() {
                         className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                       >
                         Save to Watchlist
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAnalysisShareCard({
+                            symbol: liveSymbol.trim().toUpperCase() || 'MARKET',
+                            timeframe: 'PLAYBOOK',
+                            title: `AI Playbook · Grade ${playbook.grade}`,
+                            bias:
+                              playbook.direction === 'Long'
+                                ? 'bullish'
+                                : playbook.direction === 'Short'
+                                ? 'bearish'
+                                : 'neutral',
+                            confidenceLabel: `R:R 1:${playbook.riskRewardRatio}`,
+                            summary: playbook.actionHeadline,
+                            levels: [
+                              { label: 'Entry Zone', price: `$${playbook.entryLow.toFixed(2)}–$${playbook.entryHigh.toFixed(2)}`, tone: 'neutral' },
+                              { label: 'Stop Loss', price: `$${playbook.stopLoss.toFixed(2)}`, tone: 'resistance' },
+                              { label: 'Target 1', price: `$${playbook.target1.toFixed(2)}`, tone: 'support' },
+                              { label: 'Target 2', price: `$${playbook.target2.toFixed(2)}`, tone: 'support' },
+                            ],
+                            invalidation: `Stop loss invalidation at $${playbook.stopLoss.toFixed(2)}`,
+                            sourceLabel: 'BRIVS AI Playbook',
+                            date: new Date(),
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap"
+                      >
+                        <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Share</span>
                       </button>
                     </div>
                   </div>
@@ -2468,7 +2566,37 @@ export function TradingWorkspace() {
                 )}
 
                 {warRoomPlan ? (
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {liveSymbol.trim().toUpperCase() || 'MARKET'} · {warRoomStyle} Game Plan
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const parsed = extractHighlightsFromMarkdown(warRoomPlan, 3);
+                          downloadAnalysisShareCard({
+                            symbol: liveSymbol.trim().toUpperCase() || 'MARKET',
+                            timeframe: warRoomStyle.toUpperCase(),
+                            title: 'AI War Room Game Plan',
+                            bias:
+                              playbook.direction === 'Long'
+                                ? 'bullish'
+                                : playbook.direction === 'Short'
+                                ? 'bearish'
+                                : 'neutral',
+                            summary: parsed.summary,
+                            highlights: parsed.highlights,
+                            sourceLabel: 'BRIVS AI War Room',
+                            date: new Date(),
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                      >
+                        <Share2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Share PNG</span>
+                      </button>
+                    </div>
                     <MarkdownContent content={warRoomPlan} />
                   </div>
                 ) : (
@@ -4106,6 +4234,37 @@ export function TradingWorkspace() {
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB: CHART REPLAY GAME */}
+      {tab === 'replay' && (
+        <ChartReplayDesk
+          onOpenSymbolInTerminal={(sym) => {
+            setTerminalOverrideSymbol(sym);
+            setLiveSymbol(sym);
+            setTab('analyzer');
+          }}
+        />
+      )}
+
+      {/* TAB: TRADINGVIEW BRIDGE */}
+      {tab === 'tradingview' && (
+        <TradingViewDesk
+          defaultSymbol={liveSymbol || 'SPY'}
+          onOpenSymbolInTerminal={(sym) => {
+            setTerminalOverrideSymbol(sym);
+            setLiveSymbol(sym);
+            setTab('analyzer');
+          }}
+          onOpenScreenshotReader={() => {
+            setShowScreenshotReader(true);
+            setTab('analyzer');
+          }}
+          onOpenBacktest={() => {
+            setExperienceMode('pro');
+            setTab('backtest');
+          }}
+        />
       )}
     </div>
   );

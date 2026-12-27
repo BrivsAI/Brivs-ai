@@ -1331,7 +1331,7 @@ export function ChatWorkspace() {
                 {greeting}
               </h1>
               <p className="text-sm md:text-[15px] text-slate-500 dark:text-slate-400">
-                Live market intelligence, charts, and a fast AI assistant for everyday work.
+                Grounded AI chart analysis on live markets — plus everyday chat when you need it.
               </p>
             </div>
 

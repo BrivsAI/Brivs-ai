@@ -11,6 +11,16 @@ interface UpdatesFeedbackModalProps {
 const RECENT_UPDATES: Array<{ date: string; area: string; note: string }> = [
   {
     date: 'Dec 26, 2026',
+    area: 'Chart Replay Game, Share Cards & Visual Help',
+    note: 'Added an interactive Chart Replay game (hide future bars, guess Up/Down, track streaks with zero AI calls), one-click Share PNG export cards with brivsai.com branding & disclaimer, real app screenshots inside Help Guides, an instant no-signup Sample Analysis demo, and a 1200×630 chart-analyst link preview.',
+  },
+  {
+    date: 'Dec 26, 2026',
+    area: 'TradingView Bridge & optional Help Guides',
+    note: 'Added a dedicated TradingView tab with automatic symbol mapping, direct chart links, CSV/screenshot import shortcuts, and an Alert JSON template builder — plus an optional searchable Help & Tool Guides modal.',
+  },
+  {
+    date: 'Dec 26, 2026',
     area: 'AI Analysis Track Record scoreboard',
     note: 'Live hit/miss scoreboard tracking every AI chart call against real prices (±0.5% band) with streaks, aligned move %, Pro breakdowns, live re-scoring, CSV export, and cloud-synced personal call logs.',
   },

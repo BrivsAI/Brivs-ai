@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BookOpen,
   Briefcase,
   Calculator,
   CheckSquare,
   CreditCard,
+  ExternalLink,
   FileText,
   Globe,
   Hammer,
@@ -63,6 +65,8 @@ export function CommandPalette({
     toggleTheme,
     theme,
     setPersonalizeOpen,
+    openHelp,
+    setPendingTradingTab,
     conversations,
     setActiveConversationId,
     workflows,
@@ -100,6 +104,36 @@ export function CommandPalette({
         group: 'Quick Actions',
         icon: BarChart3,
         run: () => setActiveView('trading'),
+      },
+      {
+        id: 'act-replay',
+        label: 'Chart Replay Game',
+        subtitle: 'Hide the next candles, guess up or down & build your streak',
+        group: 'Quick Actions',
+        icon: BarChart3,
+        run: () => {
+          setPendingTradingTab('replay');
+          setActiveView('trading');
+        },
+      },
+      {
+        id: 'act-tradingview',
+        label: 'TradingView Bridge',
+        subtitle: 'Open charts on TradingView & copy alert JSON payloads',
+        group: 'Quick Actions',
+        icon: ExternalLink,
+        run: () => {
+          setPendingTradingTab('tradingview');
+          setActiveView('trading');
+        },
+      },
+      {
+        id: 'act-help',
+        label: 'Help & Tool Guides',
+        subtitle: 'Browse optional step-by-step guides for every tool',
+        group: 'Quick Actions',
+        icon: BookOpen,
+        run: () => openHelp(),
       },
       {
         id: 'act-personalize',
@@ -156,9 +190,11 @@ export function CommandPalette({
     );
   }, [
     conversations,
+    openHelp,
     query,
     setActiveConversationId,
     setActiveView,
+    setPendingTradingTab,
     setPersonalizeOpen,
     startNewConversation,
     theme,

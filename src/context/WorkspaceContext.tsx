@@ -239,6 +239,12 @@ interface WorkspaceContextValue {
   updatePersonalProfile: (next: PersonalAiProfile) => void;
   personalizeOpen: boolean;
   setPersonalizeOpen: (open: boolean) => void;
+  helpOpen: boolean;
+  helpTopic: string | null;
+  openHelp: (topic?: string) => void;
+  closeHelp: () => void;
+  pendingTradingTab: string | null;
+  setPendingTradingTab: (tab: string | null) => void;
 
   saveStatus: SaveStatus;
   lastSavedLabel: string | null;
@@ -363,6 +369,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [pendingResearchTopic, setPendingResearchTopic] = useState<string | null>(null);
   const [personalProfile, setPersonalProfile] = useState<PersonalAiProfile>(() => loadPersonalProfile());
   const [personalizeOpen, setPersonalizeOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpTopic, setHelpTopic] = useState<string | null>(null);
+  const [pendingTradingTab, setPendingTradingTab] = useState<string | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved-local');
   const [lastSavedLabel, setLastSavedLabel] = useState<string | null>(null);
@@ -1370,6 +1379,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setActiveView('research');
   };
 
+  const openHelp = useCallback((topic?: string) => {
+    setHelpTopic(topic ?? null);
+    setHelpOpen(true);
+  }, []);
+
+  const closeHelp = useCallback(() => {
+    setHelpOpen(false);
+  }, []);
+
   const updatePersonalProfile = (next: PersonalAiProfile) => {
     const clean: PersonalAiProfile = {
       replyStyle: next.replyStyle,
@@ -1902,6 +1920,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         updatePersonalProfile,
         personalizeOpen,
         setPersonalizeOpen,
+        helpOpen,
+        helpTopic,
+        openHelp,
+        closeHelp,
+        pendingTradingTab,
+        setPendingTradingTab,
         saveStatus,
         lastSavedLabel,
         syncError,
