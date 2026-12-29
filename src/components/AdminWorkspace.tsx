@@ -3,6 +3,7 @@ import {
   Activity,
   Calculator,
   Check,
+  ChevronDown,
   Copy,
   Download,
   KeyRound,
@@ -134,9 +135,11 @@ export function AdminWorkspace() {
   const [savingUid, setSavingUid] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Promo / Venmo direct code generator state
+  // Optional promo / gift code generator state (collapsed by default)
+  const [showCodeGenerator, setShowCodeGenerator] = useState(false);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const [genPlan, setGenPlan] = useState<PaidPlanTier>('Pro');
-  const [genSource, setGenSource] = useState<'venmo' | 'gift'>('venmo');
+  const [genSource, setGenSource] = useState<'venmo' | 'gift'>('gift');
   const [genCount, setGenCount] = useState<number>(1);
   const [isGeneratingCodes, setIsGeneratingCodes] = useState(false);
   const [freshCodes, setFreshCodes] = useState<string[]>([]);
@@ -340,7 +343,49 @@ export function AdminWorkspace() {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      // Clipboard blocked
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 1800);
+      } catch {
+        // Clipboard unavailable
+      }
+    }
+  };
+
+  const handleApproveRequest = async (req: (typeof adminPaymentRequests)[number]) => {
+    setActionError(null);
+    setActionNotice(null);
+    setBusyRequestId(req.id);
+    try {
+      await adminApprovePayment(req);
+      setActionNotice(`Approved ${req.userName} (${req.venmoHandle}) — ${req.plan} is now active with renewal date set.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to approve payment request.');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleDeclineRequest = async (req: (typeof adminPaymentRequests)[number]) => {
+    setActionError(null);
+    setActionNotice(null);
+    setBusyRequestId(req.id);
+    try {
+      await adminDeclinePayment(req);
+      setActionNotice(`Declined ${req.userName}'s request and reverted account to Free. They can resubmit anytime.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to decline payment request.');
+    } finally {
+      setBusyRequestId(null);
     }
   };
 
@@ -392,7 +437,7 @@ export function AdminWorkspace() {
             </h1>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Track Venmo (@{VENMO_HANDLE}) subscriptions ($10 / $25 / $50 / $75), manage members, generate promo codes, and monitor live AI usage.
+            Track Venmo (@{VENMO_HANDLE}) subscriptions ($10 / $25 / $50 / $75), approve member payments, manage plans, and monitor live AI usage.
           </p>
         </div>
 
@@ -661,15 +706,15 @@ export function AdminWorkspace() {
         </section>
       </div>
 
-      {/* Venmo Payment Verification Queue */}
+      {/* Pending Approvals Queue */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="space-y-0.5">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Venmo Payment Requests ({pendingCount} pending)
+              Pending Approvals ({pendingCount})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              First-time requests auto-unlock a 24h Instant Pass so buyers never wait. Approve here after checking @{VENMO_HANDLE}.
+              First-time buyers get a 24h pass automatically so they never wait. Match @{VENMO_HANDLE} by handle and amount, then tap Approve &amp; Activate.
             </p>
           </div>
           <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
@@ -701,8 +746,8 @@ export function AdminWorkspace() {
         {visibleRequests.length === 0 ? (
           <p className="text-sm text-slate-500 dark:text-slate-400 py-2">
             {queueFilter === 'pending'
-              ? 'All caught up — zero pending Venmo requests right now.'
-              : 'No Venmo requests submitted yet.'}
+              ? 'All caught up — zero pending approvals right now.'
+              : 'No approval requests submitted yet.'}
           </p>
         ) : (
           <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
@@ -710,78 +755,96 @@ export function AdminWorkspace() {
               <thead className="bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400">
                 <tr>
                   <th className="text-left font-medium px-4 py-2.5">Member</th>
-                  <th className="text-left font-medium px-3 py-2.5">Venmo</th>
-                  <th className="text-left font-medium px-3 py-2.5">Plan</th>
-                  <th className="text-left font-medium px-3 py-2.5">Ref Note</th>
+                  <th className="text-left font-medium px-3 py-2.5">Venmo Handle</th>
+                  <th className="text-right font-medium px-3 py-2.5">Plan &amp; Amount</th>
                   <th className="text-left font-medium px-3 py-2.5">Status</th>
                   <th className="text-right font-medium px-4 py-2.5">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {visibleRequests.map((req) => (
-                  <tr key={req.id}>
-                    <td className="px-4 py-2.5">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{req.userName}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{req.userEmail}</div>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(`v-${req.id}`, req.venmoHandle)}
-                        className="inline-flex items-center gap-1 font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-                      >
-                        <span>{req.venmoHandle}</span>
-                        {copiedKey === `v-${req.id}` ? (
-                          <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                        )}
-                      </button>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {req.plan} (${req.amountUsd})
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(`r-${req.id}`, req.referenceCode)}
-                        className="inline-flex items-center gap-1 font-mono text-xs text-slate-600 dark:text-slate-300 hover:underline whitespace-nowrap"
-                      >
-                        <span>{req.referenceCode}</span>
-                        {copiedKey === `r-${req.id}` ? (
-                          <Check className="w-3 h-3 text-emerald-500" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                        )}
-                      </button>
-                    </td>
-                    <td className="px-3 py-2.5 text-xs capitalize text-slate-600 dark:text-slate-300">
-                      {req.status}
-                    </td>
-                    <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
-                      {req.status === 'pending' ? (
-                        <>
+                {visibleRequests.map((req) => {
+                  const busy = busyRequestId === req.id;
+                  return (
+                    <tr key={req.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors">
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">{req.userName}</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">{req.userEmail}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="space-y-0.5">
                           <button
                             type="button"
-                            onClick={() => void adminApprovePayment(req)}
-                            className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+                            onClick={() => void handleCopy(`v-${req.id}`, req.venmoHandle)}
+                            className="inline-flex items-center gap-1 font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
                           >
-                            Approve &amp; Unlock
+                            <span>{req.venmoHandle}</span>
+                            {copiedKey === `v-${req.id}` ? (
+                              <Check className="w-3 h-3 text-green-600 dark:text-green-400" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                            )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void adminDeclinePayment(req)}
-                            className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            Decline
-                          </button>
-                        </>
-                      ) : (
-                        <span className="text-xs text-slate-400">Processed</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(`r-${req.id}`, req.referenceCode)}
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 whitespace-nowrap"
+                            >
+                              <span>ref: {req.referenceCode}</span>
+                              {copiedKey === `r-${req.id}` && (
+                                <Check className="w-2.5 h-2.5 text-green-600 dark:text-green-400" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {req.plan} · ${req.amountUsd.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs whitespace-nowrap">
+                        <span
+                          className={
+                            req.status === 'approved'
+                              ? 'text-green-600 dark:text-green-400 font-medium'
+                              : req.status === 'declined'
+                              ? 'text-red-600 dark:text-red-400 font-medium'
+                              : 'text-amber-600 dark:text-amber-400 font-medium'
+                          }
+                        >
+                          {req.status === 'pending'
+                            ? 'Pending review'
+                            : req.status === 'approved'
+                            ? 'Approved'
+                            : 'Declined'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
+                        {req.status === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleApproveRequest(req)}
+                              className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              {busy ? 'Saving...' : 'Approve & Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDeclineRequest(req)}
+                              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              Decline
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-xs text-slate-400">Processed</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -899,127 +962,150 @@ export function AdminWorkspace() {
         )}
       </section>
 
-      {/* Access Code Generator + Live AI Telemetry */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Venmo Direct &amp; Promo Gift Codes
-            </h2>
+      {/* Optional Gift / Promo Pass Generator (collapsed by default) + Live AI Telemetry */}
+      <div className="space-y-4">
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Optional: Issue Gift or Promo Pass
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Regular Venmo buyers never need a code. Expand only to gift a free or promo pass.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCodeGenerator((prev) => !prev)}
+              aria-expanded={showCodeGenerator}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <span>{showCodeGenerator ? 'Hide Tool' : 'Show Tool'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showCodeGenerator ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <form onSubmit={handleGenerateCodes} className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
-            <label className="block text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Plan</span>
-              <select
-                value={genPlan}
-                onChange={(e) => setGenPlan(e.target.value as PaidPlanTier)}
-                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
-              >
-                <option value="Standard">Standard ($10)</option>
-                <option value="Pro">Pro ($25)</option>
-                <option value="Ultimate">Ultimate ($50)</option>
-                <option value="Team">Team ($75/mo)</option>
-              </select>
-            </label>
+          {showCodeGenerator && (
+            <div className="space-y-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <form onSubmit={handleGenerateCodes} className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+                <label className="block text-xs">
+                  <span className="text-slate-600 dark:text-slate-400">Plan</span>
+                  <select
+                    value={genPlan}
+                    onChange={(e) => setGenPlan(e.target.value as PaidPlanTier)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Standard">Standard ($10)</option>
+                    <option value="Pro">Pro ($25)</option>
+                    <option value="Ultimate">Ultimate ($50)</option>
+                    <option value="Team">Team ($75/mo)</option>
+                  </select>
+                </label>
 
-            <label className="block text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Type</span>
-              <select
-                value={genSource}
-                onChange={(e) => setGenSource(e.target.value as 'venmo' | 'gift')}
-                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
-              >
-                <option value="venmo">Venmo Direct</option>
-                <option value="gift">Promo / Gift</option>
-              </select>
-            </label>
+                <label className="block text-xs">
+                  <span className="text-slate-600 dark:text-slate-400">Type</span>
+                  <select
+                    value={genSource}
+                    onChange={(e) => setGenSource(e.target.value as 'venmo' | 'gift')}
+                    className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="gift">Promo / Gift</option>
+                    <option value="venmo">Backup Direct</option>
+                  </select>
+                </label>
 
-            <label className="block text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Qty</span>
-              <select
-                value={genCount}
-                onChange={(e) => setGenCount(Number(e.target.value))}
-                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
-              >
-                <option value={1}>1</option>
-                <option value={5}>5</option>
-                <option value={10}>10</option>
-              </select>
-            </label>
+                <label className="block text-xs">
+                  <span className="text-slate-600 dark:text-slate-400">Qty</span>
+                  <select
+                    value={genCount}
+                    onChange={(e) => setGenCount(Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  >
+                    <option value={1}>1</option>
+                    <option value={5}>5</option>
+                    <option value={10}>10</option>
+                  </select>
+                </label>
 
-            <button
-              type="submit"
-              disabled={isGeneratingCodes}
-              className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-            >
-              {isGeneratingCodes ? 'Creating...' : 'Generate'}
-            </button>
-          </form>
-
-          {freshCodes.length > 0 && (
-            <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-blue-500/40 p-3 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  Copy now (hashed in database)
-                </span>
                 <button
-                  type="button"
-                  onClick={() => void handleCopy('codes', freshCodes.join('\n'))}
-                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                  type="submit"
+                  disabled={isGeneratingCodes}
+                  className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
                 >
-                  {copiedKey === 'codes' ? 'Copied All' : 'Copy All'}
+                  {isGeneratingCodes ? 'Creating...' : 'Generate Pass'}
                 </button>
-              </div>
-              <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
-                {freshCodes.join('\n')}
-              </pre>
-            </div>
-          )}
+              </form>
 
-          {adminAccessCodes.length > 0 && (
-            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-60 overflow-y-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
-                  <tr>
-                    <th className="text-left font-medium px-3 py-2">Code Hint</th>
-                    <th className="text-left font-medium px-2 py-2">Plan</th>
-                    <th className="text-left font-medium px-2 py-2">Status</th>
-                    <th className="text-right font-medium px-3 py-2">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {adminAccessCodes.map((c) => (
-                    <tr key={c.id}>
-                      <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
-                        {c.codeHint}
-                      </td>
-                      <td className="px-2 py-2">{c.plan}</td>
-                      <td className="px-2 py-2 capitalize">
-                        {c.status}
-                        {c.redeemedEmail ? ` (${c.redeemedEmail})` : ''}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        {c.status === 'active' && (
-                          <button
-                            type="button"
-                            onClick={() => void adminRevokeAccessCode(c.id)}
-                            className="text-red-600 dark:text-red-400 hover:underline"
-                          >
-                            Revoke
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {freshCodes.length > 0 && (
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-blue-500/40 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Copy now (hashed in database)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('codes', freshCodes.join('\n'))}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                    >
+                      {copiedKey === 'codes' ? 'Copied All' : 'Copy All'}
+                    </button>
+                  </div>
+                  <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                    {freshCodes.join('\n')}
+                  </pre>
+                </div>
+              )}
+
+              {adminAccessCodes.length > 0 && (
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-60 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
+                      <tr>
+                        <th className="text-left font-medium px-3 py-2">Code Hint</th>
+                        <th className="text-left font-medium px-2 py-2">Plan</th>
+                        <th className="text-left font-medium px-2 py-2">Status</th>
+                        <th className="text-right font-medium px-3 py-2">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {adminAccessCodes.map((c) => (
+                        <tr key={c.id}>
+                          <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
+                            {c.codeHint}
+                          </td>
+                          <td className="px-2 py-2">{c.plan}</td>
+                          <td className="px-2 py-2 capitalize">
+                            {c.status}
+                            {c.redeemedEmail ? ` (${c.redeemedEmail})` : ''}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {c.status === 'active' && (
+                              <button
+                                type="button"
+                                onClick={() => void adminRevokeAccessCode(c.id)}
+                                className="text-red-600 dark:text-red-400 hover:underline"
+                              >
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </section>
 
-        <section className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />

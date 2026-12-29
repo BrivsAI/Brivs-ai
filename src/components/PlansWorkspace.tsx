@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   CreditCard,
   ExternalLink,
@@ -81,7 +82,8 @@ export function PlansWorkspace() {
   } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  // Access Code Redemption State
+  // Access Code Redemption State (tucked behind quiet toggle)
+  const [showCodeRedeem, setShowCodeRedeem] = useState(false);
   const [codeInput, setCodeInput] = useState('');
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [codeMessage, setCodeMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -237,9 +239,25 @@ export function PlansWorkspace() {
       setCopiedField(label);
       setTimeout(() => setCopiedField(null), 2000);
     } catch {
-      // Clipboard blocked in non-HTTPS contexts
+      try {
+        const el = document.createElement('textarea');
+        el.value = value;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedField(label);
+        setTimeout(() => setCopiedField(null), 2000);
+      } catch {
+        // Clipboard unavailable in this context
+      }
     }
   };
+
+  const hasOpenPendingRequest = myPaymentRequests.some((r) => r.status === 'pending');
 
   const openVenmoCheckout = (tier: PaidPlanTier) => {
     setCheckoutPlan(tier);
@@ -274,8 +292,8 @@ export function PlansWorkspace() {
       setVenmoMessage({
         type: 'ok',
         text: result.provisionalUnlocked
-          ? `Instant 24-hour ${checkoutPlan} Pass activated! You can start using all ${checkoutPlan} features right away while @${VENMO_HANDLE} confirms payment ${submittedRef}.${alertDone ? ' Brivs was also notified automatically.' : ''}`
-          : `Request ${submittedRef} submitted.${alertDone ? ' Brivs was notified automatically — your ' : ' Once @' + VENMO_HANDLE + ' confirms your Venmo payment, your '}${checkoutPlan} plan unlocks immediately.`,
+          ? `Instant 24-hour ${checkoutPlan} Pass activated! Use all ${checkoutPlan} features right away while @${VENMO_HANDLE} approves your payment.${alertDone ? ' Brivs was also notified automatically.' : ''}`
+          : `Approval request submitted.${alertDone ? ' Brivs was notified automatically — once approved, your ' : ' Once @' + VENMO_HANDLE + ' approves your Venmo payment, your '}${checkoutPlan} plan unlocks immediately.`,
         receiptMailto,
       });
     } catch (err) {
@@ -320,7 +338,7 @@ export function PlansWorkspace() {
           Membership Plans &amp; Usage
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Built around server-computed indicators, structured chart reads with invalidation levels, and always-saved data. Pay by card when enabled or directly via Venmo (@{VENMO_HANDLE}) with an instant 24h access pass on your first upgrade.
+          Built around server-computed indicators, structured chart reads with invalidation levels, and always-saved data. Pay by card when enabled or send via Venmo (@{VENMO_HANDLE}) with no code needed — get a 24-hour pass while we approve your request.
         </p>
       </div>
 
@@ -681,14 +699,14 @@ export function PlansWorkspace() {
                 </h2>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                Scan with your phone camera or tap Open Venmo, then submit your @username. First-time upgrades unlock an{' '}
-                <span className="font-medium text-slate-900 dark:text-slate-100">Instant 24h Access Pass</span> immediately so you never wait!
+                Two quick steps — send payment, then enter your Venmo @username. First-time upgrades unlock an{' '}
+                <span className="font-medium text-slate-900 dark:text-slate-100">Instant 24h Pass</span> immediately while we approve your request.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setCheckoutPlan(null)}
-              className="self-start text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
+              className="self-start text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0 whitespace-nowrap"
             >
               Close
             </button>
@@ -713,14 +731,14 @@ export function PlansWorkspace() {
                   Scan to Pay on Mobile
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Pre-fills @{VENMO_HANDLE}, ${selectedCheckoutDef.priceUsd.toFixed(2)}, and note {paymentRef}
+                  Pre-fills @{VENMO_HANDLE} and ${selectedCheckoutDef.priceUsd.toFixed(2)} automatically
                 </p>
               </div>
             </div>
 
-            {/* Payment Details & Form */}
+            {/* Calm 2-Step Payment Details & Form */}
             <div className="lg:col-span-8 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
                   <p className="text-xs text-slate-500 dark:text-slate-400">1. Send to Venmo</p>
                   <div className="flex items-center justify-between gap-2">
@@ -730,9 +748,13 @@ export function PlansWorkspace() {
                     <button
                       type="button"
                       onClick={() => void handleCopy('handle', `@${VENMO_HANDLE}`)}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      {copiedField === 'handle' ? (
+                        <Check className="w-3.5 h-3.5 text-green-600 dark:text-green-400" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
                       <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
@@ -744,25 +766,6 @@ export function PlansWorkspace() {
                     ${selectedCheckoutDef.priceUsd.toFixed(2)}
                   </p>
                 </div>
-
-                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">3. Reference Note</p>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {paymentRef}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy('ref', `${paymentRef} BRIVS AI ${selectedCheckoutDef.tier}`)
-                      }
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 shrink-0"
-                    >
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{copiedField === 'ref' ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -770,56 +773,65 @@ export function PlansWorkspace() {
                   href={venmoUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 whitespace-nowrap shrink-0"
                 >
                   <span>Open Venmo App / Web</span>
                   <ExternalLink className="w-4 h-4" aria-hidden="true" />
                 </a>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  Tip: On desktop, scanning the QR code on the left opens Venmo right on your phone.
+                  On desktop, scan the QR code to open Venmo right on your phone.
                 </span>
               </div>
 
               {!user ? (
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                   <p className="text-sm text-slate-700 dark:text-slate-300">
-                    Sign in with Google before submitting so we can unlock your account immediately.
+                    Sign in with Google before submitting so your 24-hour pass activates on your account.
                   </p>
                   <button
                     type="button"
                     onClick={() => void signIn()}
-                    className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 whitespace-nowrap"
+                    className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 whitespace-nowrap shrink-0"
                   >
                     Sign in with Google
                   </button>
                 </div>
+              ) : hasOpenPendingRequest ? (
+                <div className="rounded-lg border border-amber-300/70 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+                  You already have an approval request awaiting review. Check its status below — no need to send another request.
+                </div>
               ) : (
-                <form onSubmit={handleSubmitVenmo} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-                  <div className="flex-1 space-y-1">
-                    <label
-                      htmlFor="venmo-handle-input"
-                      className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                <div className="space-y-2">
+                  <form onSubmit={handleSubmitVenmo} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+                    <div className="flex-1 space-y-1">
+                      <label
+                        htmlFor="venmo-handle-input"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                      >
+                        Your Venmo @username (saved for next time)
+                      </label>
+                      <input
+                        id="venmo-handle-input"
+                        type="text"
+                        value={venmoHandleInput}
+                        onChange={(e) => setVenmoHandleInput(e.target.value)}
+                        placeholder="@your-venmo-handle"
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingVenmo || !venmoHandleInput.trim()}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
-                      Your Venmo @username (saved for next time)
-                    </label>
-                    <input
-                      id="venmo-handle-input"
-                      type="text"
-                      value={venmoHandleInput}
-                      onChange={(e) => setVenmoHandleInput(e.target.value)}
-                      placeholder="@your-venmo-handle"
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isSubmittingVenmo || !venmoHandleInput.trim()}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {isSubmittingVenmo && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                    <span>I Sent Payment — Activate Now</span>
-                  </button>
-                </form>
+                      {isSubmittingVenmo && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                      <span>Request Approval &amp; Start 24h Access</span>
+                    </button>
+                  </form>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    No code needed. First-time requests unlock a 24-hour pass immediately while we approve your payment.
+                  </p>
+                </div>
               )}
             </div>
           </div>
@@ -841,7 +853,7 @@ export function PlansWorkspace() {
                     className="inline-flex items-center gap-1.5 text-xs font-medium underline hover:opacity-80"
                   >
                     <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Optional: Email confirmation receipt to {FEEDBACK_EMAIL}</span>
+                    <span>Optional: Email confirmation note to {FEEDBACK_EMAIL}</span>
                   </a>
                 </div>
               )}
@@ -850,25 +862,35 @@ export function PlansWorkspace() {
         </section>
       )}
 
-      {/* User's Venmo Request History */}
+      {/* User's Approval Request Status Tracker */}
       {myPaymentRequests.length > 0 && (
-        <div className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+        <section
+          aria-label="Your Approval Requests"
+          className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+        >
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Your Venmo Activation Requests
+            Your Approval Requests
           </h2>
           <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
             {myPaymentRequests.map((req) => (
-              <li key={req.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-slate-900 dark:text-slate-100">
-                    {req.plan} Plan (${req.amountUsd}) · {req.venmoHandle}
+              <li key={req.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-medium text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                    {req.plan} Plan (${req.amountUsd.toFixed(2)}) · {req.venmoHandle}
                   </p>
-                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    Ref: {req.referenceCode}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {req.status === 'declined' ? (
+                      <>
+                        Double-check @{VENMO_HANDLE} and submit a fresh request anytime.{' '}
+                        <span className="font-mono">Ref: {req.referenceCode}</span>
+                      </>
+                    ) : (
+                      <span className="font-mono">Receipt note: {req.referenceCode}</span>
+                    )}
                   </p>
                 </div>
                 <span
-                  className={`text-xs font-medium capitalize ${
+                  className={`text-xs font-medium whitespace-nowrap shrink-0 ${
                     req.status === 'approved'
                       ? 'text-green-600 dark:text-green-400'
                       : req.status === 'declined'
@@ -876,65 +898,81 @@ export function PlansWorkspace() {
                       : 'text-amber-600 dark:text-amber-400'
                   }`}
                 >
-                  {req.status === 'pending' && hasProvisionalPassActive
-                    ? 'pending (24h Instant Pass Active)'
-                    : req.status}
+                  {req.status === 'pending'
+                    ? hasProvisionalPassActive
+                      ? 'Awaiting approval · 24h pass active'
+                      : 'Awaiting approval · 24h pass expired'
+                    : req.status === 'approved'
+                    ? renewalDate && subscriptionStatus === 'active'
+                      ? `Approved & active · Renews ${formatRenewalDate(renewalDate)}`
+                      : 'Approved & active'
+                    : 'Needs attention (declined)'}
                 </span>
               </li>
             ))}
           </ul>
-        </div>
+        </section>
       )}
 
-      {/* Redeem Promo / Gift Access Code */}
-      <section className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <KeyRound className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Redeem Promo or Gift Pass Code
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Received a direct Venmo code or friend gift pass from Brivs? Redeem it here for instant activation with zero waiting.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleRedeemCode} className="flex flex-col sm:flex-row gap-2.5">
-          <label htmlFor="access-code-input" className="sr-only">
-            Access code
-          </label>
-          <input
-            id="access-code-input"
-            type="text"
-            value={codeInput}
-            onChange={(e) => setCodeInput(e.target.value)}
-            placeholder="BRIVS-PRO-XXXX-XXXX"
-            className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm font-mono uppercase text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+      {/* Discreet Optional Gift / Promo Code Toggle */}
+      <div className="space-y-3 pt-1">
+        <button
+          type="button"
+          onClick={() => setShowCodeRedeem((prev) => !prev)}
+          aria-expanded={showCodeRedeem}
+          className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+        >
+          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Have a gift or promo code?</span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 transition-transform ${showCodeRedeem ? 'rotate-180' : ''}`}
+            aria-hidden="true"
           />
-          <button
-            type="submit"
-            disabled={isRedeeming || !codeInput.trim()}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
-          >
-            {isRedeeming && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-            <span>{isRedeeming ? 'Activating...' : 'Redeem Code'}</span>
-          </button>
-        </form>
+        </button>
 
-        {codeMessage && (
-          <p
-            role="alert"
-            className={`text-sm ${
-              codeMessage.type === 'ok'
-                ? 'text-green-600 dark:text-green-400'
-                : 'text-red-600 dark:text-red-400'
-            }`}
-          >
-            {codeMessage.text}
-          </p>
+        {showCodeRedeem && (
+          <section className="bg-white dark:bg-[#0E131D] border border-slate-200/80 dark:border-slate-800 rounded-xl p-4 space-y-3 max-w-xl">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Regular Venmo upgrades never need a code. Only enter one here if you received a gift or promo pass.
+            </p>
+
+            <form onSubmit={handleRedeemCode} className="flex flex-col sm:flex-row gap-2.5">
+              <label htmlFor="access-code-input" className="sr-only">
+                Gift or promo code
+              </label>
+              <input
+                id="access-code-input"
+                type="text"
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value)}
+                placeholder="BRIVS-PRO-XXXX-XXXX"
+                className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm font-mono uppercase text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={isRedeeming || !codeInput.trim()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isRedeeming && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                <span>{isRedeeming ? 'Applying...' : 'Apply Code'}</span>
+              </button>
+            </form>
+
+            {codeMessage && (
+              <p
+                role="alert"
+                className={`text-xs ${
+                  codeMessage.type === 'ok'
+                    ? 'text-green-600 dark:text-green-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {codeMessage.text}
+              </p>
+            )}
+          </section>
         )}
-      </section>
+      </div>
 
       {user && emailPrefs && (
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0E131D] p-5 space-y-3">

@@ -1172,6 +1172,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Please select a valid plan.');
     }
 
+    if (myPaymentRequests.some((r) => r.status === 'pending')) {
+      throw new Error('You already have a pending approval request — we are reviewing it now.');
+    }
+
     const reqId = makeId('pay');
     const cleanRef = sanitizeText(referenceCode.toUpperCase(), 32);
     const formattedHandle = `@${cleanHandle}`;
@@ -1366,6 +1370,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       await batch.commit();
       setAdminPaymentRequests((prev) =>
         prev.map((r) => (r.id === request.id ? { ...r, status: 'declined' } : r))
+      );
+      setAdminUsers((prev) =>
+        prev.map((m) =>
+          m.uid === request.ownerId
+            ? { ...m, plan: 'Free', subscriptionStatus: 'trial' }
+            : m
+        )
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${request.id}`);
