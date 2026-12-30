@@ -20,6 +20,7 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  PlayCircle,
   Plus,
   Search,
   ShieldCheck,
@@ -113,11 +114,13 @@ function WorkspaceShell() {
     backupOpen,
     setBackupOpen,
     setPersonalizeOpen,
+    setPendingTradingTab,
     openHelp,
   } = useWorkspace();
 
   const [leftOpen, setLeftOpen] = useState(true);
   const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
+  const [sidebarShortcut, setSidebarShortcut] = useState<'markets' | 'practice'>('markets');
   const [toolsOpen, setToolsOpen] = useState(false);
   const [showMoreTools, setShowMoreTools] = useState(false);
   const [chatSearch, setChatSearch] = useState('');
@@ -249,16 +252,21 @@ function WorkspaceShell() {
         <div className="space-y-0.5 pt-0.5">
           <button
             type="button"
-            onClick={() => selectView('trading')}
+            onClick={() => {
+              setSidebarShortcut('markets');
+              selectView('trading');
+            }}
             className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
-              activeView === 'trading'
+              activeView === 'trading' && sidebarShortcut !== 'practice'
                 ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                 : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
             }`}
           >
             <BarChart3
               className={`w-4 h-4 shrink-0 ${
-                activeView === 'trading' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+                activeView === 'trading' && sidebarShortcut !== 'practice'
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
               aria-hidden="true"
             />
@@ -283,15 +291,26 @@ function WorkspaceShell() {
           </button>
           <button
             type="button"
-            onClick={() => selectView('research')}
+            onClick={() => {
+              setSidebarShortcut('practice');
+              setPendingTradingTab('replay');
+              selectView('trading');
+            }}
             className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
-              activeView === 'research'
-                ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+              activeView === 'trading' && sidebarShortcut === 'practice'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            <Globe className="w-4 h-4 shrink-0 text-slate-400" aria-hidden="true" />
-            <span>Research</span>
+            <PlayCircle
+              className={`w-4 h-4 shrink-0 ${
+                activeView === 'trading' && sidebarShortcut === 'practice'
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Practice Arena</span>
           </button>
         </div>
 
